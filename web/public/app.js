@@ -173,8 +173,8 @@ const projectTools={state:S,esc,context,icon,async applyProject(id,changes) {
   toast("새 코딩 프로젝트에 저장했어요.");
   return id;
 }};
-setupCloud(projectTools);
-setupSpace(projectTools);
+const space=setupSpace(projectTools);
+setupCloud({...projectTools,space});
 $("#showSide").onclick = () => document.body.classList.toggle("drawer");
 $("#showPanel").onclick = () => setMax(true);
 document.addEventListener("keydown", e => { if (e.key === "Escape") document.body.classList.remove("drawer"); });

@@ -1,3 +1,4 @@
+import {siteType} from "./site-paths.js";
 import {Workspace, mimeOf} from "./opfs.js";
 
 // Runs inside the opaque sandbox. Storage is private to this document.
@@ -66,13 +67,17 @@ function observePage() {
   addEventListener("message",e=>{if(e.source===parent&&e.data==="mudex-report") report();});
 }
 
-export async function pageDocument(job,path,isolated=false) {
-  const w=new Workspace(job);
+export async function pageDocument(job,path,isolated=false,snapshot=null) {
+  const w=snapshot||new Workspace(job);
   const html=await w.readText(path);
   if (!html.trim()) throw Error("HTML 파일이 비어 있어요.");
-  const root=new URL("/f/"+encodeURIComponent(job)+"/", location.origin);
+  const root=snapshot?new URL("https://preview.invalid/"):new URL("/f/"+encodeURIComponent(job)+"/", location.origin);
   const page=new URL(path.split("/").map(encodeURIComponent).join("/"),root);
   const doc=new DOMParser().parseFromString(html,"text/html");
+  if(snapshot){
+    for(const el of doc.querySelectorAll("base,meta[http-equiv],link[rel=preload],link[rel=modulepreload]"))el.remove();
+    for(const el of doc.querySelectorAll("[srcset]"))el.removeAttribute("srcset");
+  }
   const base=doc.createElement("base");
   base.href=new URL(doc.querySelector("base[href]")?.getAttribute("href")||".",page).href;
   const probe=doc.createElement("script");
@@ -89,6 +94,7 @@ export async function pageDocument(job,path,isolated=false) {
   async function resource(url){
     const rel=decodeURIComponent(url.href.slice(root.href.length).split(/[?#]/)[0]);
     if(rel.split("/").some(p=>!p||p.startsWith(".")||p.includes("\\")))return null;
+    if(snapshot)return snapshot.resource(rel);
     if(!cache.has(rel))cache.set(rel,(async()=>{
       const blob=await w.file(rel);
       if(blob.size>12000000)return null;
@@ -104,7 +110,7 @@ export async function pageDocument(job,path,isolated=false) {
     const attr=el.tagName==="LINK"?"href":"src";
     const original=el.getAttribute(attr);
     let url;
-    try { url=new URL(original,base.href); } catch {continue;}
+    try { url=new URL(snapshot?original.replace(/^\/__mudex__\//,"/"):original,base.href); } catch {continue;}
     if(!url.href.startsWith(root.href))continue;
     const data=await resource(url);
     el.dataset.file=original;
@@ -206,4 +212,33 @@ export function phaserIterationFix(html,issue){
   const head=html.slice(0,pos);
   if(head.lastIndexOf("<script")<=head.lastIndexOf("</script"))return null;
   return {find,replace,after:html.slice(0,pos)+replace+html.slice(pos+find.length)};
+}
+
+// Only load the authenticated response in an opaque iframe. Never put source or credentials on a public URL.
+export async function privateDocument(files){
+  const asset=new Map(files.map(f=>[f.path,f.data]));
+  const raw=path=>{
+    const data=atob(asset.get(path));
+    const bytes=new Uint8Array(data.length);
+    for(let i=0;i<data.length;i++)bytes[i]=data.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+  };
+  function resource(path){
+    const type=siteType(path,true);
+    if(!type||!asset.has(path))return null;
+    if(type==="text/css"){
+      const css=raw(path).replace(/url\(\s*["']?([^"')\s]+)["']?\s*\)/gi,(whole,v)=>{
+        try{
+          const url=new URL(v.replace(/^\/__mudex__\//,"/"),"https://preview.invalid/"+path);
+          const key=decodeURIComponent(url.pathname.slice(1));
+          const mime=siteType(key,true);
+          if(url.hostname==="preview.invalid"&&mime&&asset.has(key))return "url(data:"+mime+";base64,"+asset.get(key)+")";
+        }catch{}
+        return whole;
+      });
+      return "data:text/css;charset=utf-8,"+encodeURIComponent(css);
+    }
+    return "data:"+type+";base64,"+asset.get(path);
+  }
+  return pageDocument(null,"index.html",true,{readText:raw,resource});
 }

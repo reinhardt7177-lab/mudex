@@ -1,3 +1,5 @@
+import {PersonalTasks} from "./personal.js";
+import {DEFAULT_MODEL} from "../public/models.js";
 import {sourcePath,siteType} from "../public/site-paths.js";
 
 const app="https://mudex.mumuworld.com";
@@ -27,13 +29,14 @@ async function payload(req){
 
 export async function spaceRequest(req,env){
   const u=new URL(req.url);
-  let bucket;
+  let bucket,access;
   if(u.pathname==="/space/account"&&u.origin===app){
     if(req.method!=="POST" || (req.headers.has("origin")&&req.headers.get("origin")!==app))return fail(403,"요청 출처를 확인하세요.");
     const key=req.headers.get("X-Mudex-Key")||"",auth=req.headers.get("Authorization")||"";
     if(!/^[0-9a-f]{64}$/.test(key)||!/^Bearer [\w-]{3,128}$/.test(auth))return fail(401,"개인 키와 연수 코드를 확인하세요.");
     const valid=await fetch(relay,{headers:{Authorization:auth},redirect:"manual"});
     if(!valid.ok)return fail(403,"연수 코드가 만료됐거나 사용이 중단되었습니다.");
+    access=await valid.json();
     bucket=await hash("mudex-v1:"+key);
   }else{
     const match=u.pathname.match(/^\/(out|build-agent)\/([a-f0-9]{64})\/([a-f0-9]{48})(\/.*)?$/);
@@ -42,6 +45,13 @@ export async function spaceRequest(req,env){
     bucket=match[2];
   }
   const headers=new Headers({"X-Bucket":bucket});
+  if(access){
+    const end=Math.min(...[access.cohort?.ends_at,access.expires_at].map(x=>Date.parse(x)).filter(Number.isFinite));
+    if(end<=Date.now())return fail(403,"연수 기간이 종료됐습니다.");
+    if(Number.isFinite(end))headers.set("X-Ends",String(end));
+    if(access.models?.includes(DEFAULT_MODEL))headers.set("X-Model-Ready","1");
+    headers.set("Authorization",req.headers.get("Authorization"));
+  }
   if(u.pathname.startsWith("/build-agent/"))headers.set("Authorization",req.headers.get("Authorization")||"");
   const stub=env.VAULT.get(env.VAULT.idFromName(bucket));
   return stub.fetch(new Request(req,{headers}));
@@ -61,7 +71,8 @@ function validate(files,built=false){
 
 // A private key routes to one object. Neither that key nor the training code reaches storage.
 export class WorkspaceVault {
-  constructor(ctx){
+  constructor(ctx,env){
+    this.tasks=new PersonalTasks(ctx.storage,env);
     this.store=ctx.storage;
     this.sql=ctx.storage.sql;
     this.sql.exec("CREATE TABLE IF NOT EXISTS meta (id TEXT PRIMARY KEY, data TEXT NOT NULL)");
@@ -83,6 +94,7 @@ export class WorkspaceVault {
       files.set(row.path,(files.get(row.path)||"")+row.data);
     return [...files].map(([path,data])=>({path,data}));
   }
+  async alarm(){await this.tasks.purge();}
   async fetch(req){
     let input;
     if(req.method==="POST"){
@@ -91,6 +103,10 @@ export class WorkspaceVault {
     }
     const url=new URL(req.url),bucket=req.headers.get("X-Bucket");
     const [ ,route,,token,...rest]=url.pathname.split("/");
+    if(route==="space"&&typeof input?.action==="string"&&input.action.startsWith("task")){
+      if(!this.get("owner"))return missing();
+      return this.tasks.handle(input,req.headers);
+    }
     if(route==="out")return this.serve(url,token,rest);
     const secret=route==="build-agent"?await hash(req.headers.get("authorization")||""):null;
     return this.store.transactionSync(()=>route==="build-agent"?this.runner(token,secret,input):this.account(bucket,input));
@@ -133,7 +149,7 @@ export class WorkspaceVault {
     }else{
       if(!validate(input.files,true)||!input.files.some(f=>f.path==="index.html"))return fail(400,"빌드 출력 파일이 올바르지 않습니다.");
       this.put(id,"preview",input.files);
-      p.temp=nonce();p.until=Date.now()+day;p.built=p.rev;
+      delete p.temp;delete p.until;p.built=p.rev;
     }
     delete p.ticketHash;delete p.deadline;
     this.set(p);
@@ -142,7 +158,7 @@ export class WorkspaceVault {
   account(bucket,a){
     const owner=this.get("owner");
     const link=t=>host+"/out/"+bucket+"/"+t+"/";
-    const view=p=>({id:p.id,name:p.name,rev:p.rev,updated:p.updated,paths:p.paths,
+    const view=p=>({id:p.id,name:p.name,rev:p.rev,updated:p.updated,paths:p.paths,built:p.built===p.rev,
       building:!!p.ticketHash&&p.deadline>Date.now(),error:p.ticketHash&&p.deadline<=Date.now()?"빌드 시간이 초과됐습니다.":p.error,
       preview:p.temp&&Date.now()<p.until?link(p.temp):null,until:p.until,url:p.live?link(p.live):null,published:p.published});
     const name=String(a.name||"").trim().slice(0,60);
@@ -161,6 +177,14 @@ export class WorkspaceVault {
     if(!p)return missing();
     if(a.action==="load")return json({project:view(p),files:this.files(p.id,"source")});
     if(p.rev!==(a.rev??0))return fail(409,"다른 기기에서 수정했습니다. 목록을 새로 고친 뒤 사본으로 여세요.");
+    if(a.action==="inspectStatus")return json({ok:true});
+    if(a.action==="inspect"){
+      const built=p.paths.includes("package.json");
+      if(built&&p.built!==p.rev)return fail(409,"현재 버전을 먼저 빌드하세요.");
+      const files=this.files(p.id,built?"preview":"source").filter(f=>siteType(f.path,built));
+      if(!files.some(f=>f.path==="index.html"))return fail(400,"루트에 index.html이 필요합니다.");
+      return json({files});
+    }
     if(a.action==="delete"){
       this.sql.exec("DELETE FROM parts WHERE project=?",p.id);
       this.sql.exec("DELETE FROM meta WHERE id=?",p.id);

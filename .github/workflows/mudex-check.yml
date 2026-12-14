@@ -23,6 +23,7 @@ jobs:
       - name: Cloud jobs and GitHub integration
         run: |
           node web/space-check.mjs
+          node web/personal-check.mjs
           node web/cloud-check.mjs
           node web/versions-check.mjs
           node web/github-check.mjs

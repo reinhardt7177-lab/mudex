@@ -1,3 +1,4 @@
+import {privateDocument,mountPreview} from "./preview.js";
 import {sourcePath,siteType} from "./site-paths.js";
 import {buildClient} from "./build-client.js";
 import {activeRuns,fileBlob,settings} from "./backend.js";
@@ -21,7 +22,13 @@ export function setupSpace({state,saveProject,esc,icon}){
   document.body.append(dialog);
   const $=s=>dialog.querySelector(s),panel=$(".cloudBody"),status=$(".spaceStatus");
   let key="",identity="",account=null,busy=false,timer,repo="",token="",scope="";
-  const clear=()=>{key=identity=repo=token=scope="";account=null;clearTimeout(timer);};
+  function leavePreview(){
+    clearTimeout(timer);
+    dialog.classList.remove("inspecting");
+    $("#privateFrame")?.remove();
+  }
+  const notify=()=>document.dispatchEvent(new Event("mudex-account"));
+  const clear=()=>{key=identity=repo=token=scope="";account=null;clearTimeout(timer);notify();};
   const busyUI=value=>{busy=value;dialog.toggleAttribute("aria-busy",value);panel.inert=value;};
   const action=(selector,fn)=>{
     const b=$(selector);
@@ -41,23 +48,26 @@ export function setupSpace({state,saveProject,esc,icon}){
     if(new Blob([data]).size>8388608)throw Error("인코딩 후 8MB를 넘습니다. 파일 선택을 줄여 주세요.");
     const r=await fetch("/space/account",{method:"POST",redirect:"error",cache:"no-store",headers:{"Content-Type":"application/json",Authorization:"Bearer "+identity,"X-Mudex-Key":credential},body:data});
     const result=await r.json().catch(()=>null);
-    if(!r.ok||!result)throw Error(result?.error||"저장소에 연결하지 못했습니다.");
+    if(!r.ok||!result)throw Object.assign(Error(result?.error||"저장소에 연결하지 못했습니다."),{status:r.status});
     return result;
   }
   $("#closeSpace").onclick=()=>{if(!busy)dialog.close();};
   dialog.oncancel=e=>{if(busy)e.preventDefault();};
-  dialog.onclose=()=>{clearTimeout(timer);panel.replaceChildren();status.textContent="";};
+  dialog.onclose=()=>{leavePreview();panel.replaceChildren();status.textContent="";};
   document.querySelector("#openSpace").onclick=async()=>{
     document.body.classList.remove("drawer");
     if(identity!==settings.code)clear();
     identity=settings.code;
     dialog.showModal();
     if(!key)return login();
-    home();await $("#refreshSpaces").onclick();
+    panel.textContent="보관함을 확인하고 있습니다…";
+    busyUI(true);
+    try{await refresh();}catch(e){clear();identity=settings.code;login();status.textContent=e.message;}
+    finally{busyUI(false);}
   };
   async function connect(k,name){
     const result=await request(name?"create":"list",{name},k);
-    key=k;account=result;scope=(await digest(k)).slice(0,20);
+    key=k;account=result;scope=(await digest(k)).slice(0,20);notify();
     if(!name)return home();
     panel.innerHTML=`<h2>개인 키를 보관하세요</h2><p>다른 기기에서도 같은 키로 로그인합니다. 키를 잃어버리면 복구할 수 없습니다. 다른 사람에게 공유하지 마세요.</p>
     <label>내 개인 키<input id="issuedKey" readonly value="${k}" spellcheck="false"></label>
@@ -88,6 +98,7 @@ export function setupSpace({state,saveProject,esc,icon}){
     if(p)detail(p);else home();
   }
   function home(){
+    leavePreview();
     const job=state.job;
     const files=(job?.files||[]).filter(f=>sourcePath(f.file));
     const ref=job&&JSON.parse(localStorage.getItem(binding(job.id))||"null");
@@ -95,6 +106,7 @@ export function setupSpace({state,saveProject,esc,icon}){
     const stale=linked&&linked.rev!==ref.rev;
     const skipped=(job?.files.length||0)-files.length;
     panel.innerHTML=`<div class="spaceBar"><b>${esc(account.name)}</b><button id="refreshSpaces">새로 고침</button><button id="spaceLogout">로그아웃</button></div>
+    <button id="accountTasks" class="taskDoor"><span><b>내 클라우드 작업</b><small>다른 기기에서 이어서 수정</small></span>›</button>
     ${job?`<h2>${esc(job.id)}</h2>
     <p>선택한 파일을 비공개로 저장합니다. 대화·설정·숨김 파일은 제외합니다. 새 버전은 선택한 파일만 포함하며 기존 배포는 유지됩니다.</p>
     ${stale?'<p class="attention">다른 기기에서 저장한 버전이 있습니다. 아래에서 새 버전을 열거나 별도 프로젝트로 저장하세요.</p>':""}
@@ -104,6 +116,7 @@ export function setupSpace({state,saveProject,esc,icon}){
     <hr><h3>내 프로젝트 <small>${account.projects.length} / 10</small></h3>
     ${account.projects.map(p=>`<button class="remoteJob" data-space-id="${p.id}"><span>${esc(p.name)}<small>v${p.rev} · ${p.paths.length}개 · ${new Date(p.updated).toLocaleDateString("ko-KR")}</small></span><b>${p.building?"빌드 중":p.url?"배포 중":p.preview?"미리보기":"비공개"} ›</b></button>`).join("")||"<p>아직 저장한 프로젝트가 없습니다.</p>"}`;
     panel.scrollTop=0;
+    action("#accountTasks",()=>{dialog.close();document.querySelector("#openCloud").click();});
     action("#refreshSpaces",()=>refresh());
     action("#spaceLogout",()=>{clear();identity=settings.code;login();});
     for(const p of account.projects)action('[data-space-id="'+p.id+'"]',()=>detail(p));
@@ -122,26 +135,49 @@ export function setupSpace({state,saveProject,esc,icon}){
     }
     action("#pushSpace",()=>push(linked));action("#saveAsSpace",()=>push(null));
   }
+  async function inspect(p){
+    const {id,rev}=p;
+    const result=await request("inspect",{id,rev});
+    const html=await privateDocument(result.files);
+    dialog.classList.add("inspecting");
+    panel.innerHTML=`<div class="spaceBar"><button id="endPrivate">‹ 돌아가기</button><b>${esc(p.name)} · v${rev}</b><small>나만 보기</small></div>
+      <iframe sandbox="allow-scripts" title="비공개 실행 화면" id="privateFrame"></iframe>`;
+    const frame=$("#privateFrame");
+    action("#endPrivate",()=>{leavePreview();return refresh(id);});
+    const verify=async()=>{
+      if(!frame.isConnected)return;
+      try{
+        await request("inspectStatus",{id,rev});
+        if(frame.isConnected)timer=setTimeout(verify,30000);
+      }catch(e){
+        if(!frame.isConnected)return;
+        leavePreview();status.textContent=e.message;
+      }
+    };
+    timer=setTimeout(verify,30000);
+    await mountPreview(frame,null,"index.html",message=>{if(frame.isConnected)status.textContent="실행 확인 필요 · "+message;},{document:html,test:true});
+  }
   function detail(p){
-    clearTimeout(timer);
+    leavePreview();
     const {id,rev}=p;
     const built=p.paths.includes("package.json");
     const link=(name,url)=>`<a id="${name}" target="_blank" rel="noreferrer" href="${esc(url)}">${name==="liveLink"?"배포 사이트 열기":"미리보기 열기"} ↗</a><button id="copy${name}">주소 복사</button>`;
     panel.innerHTML=`<div class="spaceBar"><button id="spaceBack">‹ 보관함</button><button id="reloadSpace">상태 확인</button></div>
       <h2>${esc(p.name)}</h2><p>v${rev} · ${new Date(p.updated).toLocaleString("ko-KR")} · ${built?"React / Next.js":"정적 웹앱"}</p>
       <details><summary>저장된 파일 · ${p.paths.length}개</summary><pre>${p.paths.map(esc).join("\n")}</pre></details>
-      <div class="cloudActions"><button id="pullSpace">이 기기에 사본 열기</button></div>
+      <div class="cloudActions"><button class="solid" id="privateSpace" ${built&&!p.built?"disabled":""}>나만 미리보기</button><button id="pullSpace">이 기기에 사본 열기</button></div>
+      <p>외부 링크를 만들지 않고 저장한 파일로 실행합니다. 외부 스크립트와 통신은 제한됩니다.</p>
       ${built?`<hr><h3>격리 빌드</h3><p>비공개 GitHub 저장소의 Actions에서 Vite 또는 Next.js를 정적 파일로 빌드합니다. 서버 기능은 지원하지 않습니다. 실행 비용이 발생할 수 있습니다.</p>
-      ${p.building?'<p>빌드 중 · 완료 시 미리보기 링크가 생깁니다.</p><button id="cancelBuild">결과 수신 중단</button>':`<details ${!p.preview?"open":""}><summary>GitHub 실행 환경</summary>
+      ${p.building?'<p>빌드 중 · 완료 후 나만 미리보기로 확인하세요.</p><button id="cancelBuild">결과 수신 중단</button>':`<details ${!p.built?"open":""}><summary>GitHub 실행 환경</summary>
       <p>초기 커밋이 있는 전용 비공개 저장소를 사용하세요. 토큰은 이 탭에서 GitHub에만 전달합니다. 최초 설정에는 Contents와 Workflows 쓰기, 이후에는 Contents 읽기와 Actions 쓰기가 필요합니다.</p>
       <label>전용 저장소<input id="buildRepo" value="${esc(repo)}" placeholder="소유자/저장소"></label>
       <label>GitHub 토큰<input type="password" autocomplete="off" id="buildToken" placeholder="${token?"이 탭에 연결됨":"github_pat_…"}"></label>
       <div class="cloudActions"><a href="/mudex-build.yml" target="_blank" rel="noreferrer">워크플로 보기</a><button id="buildSpace">빌드 시작</button></div></details>`}
       ${repo?`<a href="https://github.com/${esc(repo)}/actions" target="_blank" rel="noreferrer">Actions 기록 ↗</a>`:""}
       ${p.error?`<p class="attention">${esc(p.error)}</p>`:""}`:""}
-      <hr><h3>24시간 미리보기</h3>
+      <hr><h3>24시간 링크 공유</h3>
       <p>${p.preview?new Date(p.until).toLocaleString("ko-KR")+"까지 · ":""}주소를 아는 사람은 누구나 볼 수 있습니다.</p>
-      <div class="cloudActions">${p.preview?link("previewLink",p.preview)+'<button id="revokePreview">링크 닫기</button>':'<button id="makePreview">미리보기 만들기</button>'}</div>
+      <div class="cloudActions">${p.preview?link("previewLink",p.preview)+'<button id="revokePreview">링크 닫기</button>':'<button id="makePreview">공유 링크 만들기</button>'}</div>
       <hr><h3>공개 배포 ${p.url?"· v"+p.published:""}</h3>
       <p>배포를 중단할 때까지 같은 주소를 사용합니다. ${built?"빌드한 정적 결과만 공개합니다.":"공개할 파일을 먼저 확인하세요."}</p>
       ${!built?`<details><summary>공개 대상 파일</summary><pre>${p.paths.filter(path=>siteType(path)).map(esc).join("\n")}</pre></details>`:""}
@@ -158,7 +194,8 @@ export function setupSpace({state,saveProject,esc,icon}){
       const local=await saveProject(result.project.name,files);
       bind(local,result.project);dialog.close();
     });
-    action("#makePreview",()=>run("preview"));
+    action("#privateSpace",()=>inspect(p));
+    action("#makePreview",()=>{if(confirm("이 링크를 아는 누구나 24시간 동안 앱을 열 수 있습니다. 공유 링크를 만들까요?"))return run("preview");});
     action("#revokePreview",()=>run("revoke"));
     action("#releaseSpace",()=>{if(confirm(p.name+" v"+rev+"을 외부에 공개할까요? 링크로 누구나 접근할 수 있습니다."))return run("deploy");});
     action("#stopSpace",()=>{if(confirm("기존 배포 주소를 닫을까요?"))return run("unpublish");});
@@ -174,7 +211,7 @@ export function setupSpace({state,saveProject,esc,icon}){
         await client.install();
       }
       repo=client.repo;token=credential;
-      if(!confirm(repo+" Actions에 v"+rev+" 전체 소스의 15분 접근 권한을 주고 빌드할까요? 완료 시 24시간 미리보기 링크가 생깁니다."))return;
+      if(!confirm(repo+" Actions에 v"+rev+" 전체 소스의 15분 접근 권한을 주고 빌드할까요? 빌드 결과는 공유 전까지 비공개입니다."))return;
       const ticket=secret();
       const result=await request("build",{id,rev,ticketHash:await digest("Bearer "+ticket)});
       try{await client.dispatch(result.endpoint,ticket);}
@@ -183,4 +220,9 @@ export function setupSpace({state,saveProject,esc,icon}){
     });
     if(p.building)timer=setTimeout(()=>{if(dialog.open&&!busy)$("#reloadSpace")?.click();},12000);
   }
+  return {
+    get name(){return key&&identity===settings.code?account?.name:null;},
+    request,
+    open(){document.querySelector("#openSpace").click();}
+  };
 }

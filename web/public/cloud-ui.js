@@ -13,7 +13,7 @@ const encode=encodeURIComponent;
 const textFile=async(id,file)=>({path:file.path,content:await (await fileBlob(id,file.path)).text()});
 const pretty=n=>Math.ceil(n/1024)+" KB";
 
-export function setupCloud({state,esc,context,saveProject,applyProject,icon}) {
+export function setupCloud({state,space,esc,context,saveProject,applyProject,icon}) {
   pruneSources().catch(()=>{});
   const price=n=>"$"+Number(n).toFixed(4);
   const costText=t=>t.cost==null?"":("이번 "+price(t.cost)+" · 누적 "+price((t.priorCost||0)+t.cost));
@@ -29,22 +29,38 @@ export function setupCloud({state,esc,context,saveProject,applyProject,icon}) {
   document.body.append(d);
   const body=d.querySelector(".cloudBody");
   let token="",repo="",ref="",connected=null,key="",tasks=[],timer,epoch=0,draft="",owner="",busy=false;
+  let personal=false,ready=false;
+  // A project name only identifies its source in the tab where it was submitted.
+  const origins=new Map();
+  document.addEventListener("mudex-account",()=>{
+    epoch++;clearTimeout(timer);
+    personal=ready=false;tasks=[];origins.clear();
+    token=repo=ref=draft="";connected=null;
+    $("#cloudCount").textContent="";
+  });
   const err=msg=>$("#cloudError").textContent=msg;
   const store=()=>{
-    localStorage.setItem(key,JSON.stringify(tasks));
+    if(!personal)localStorage.setItem(key,JSON.stringify(tasks));
     const count=tasks.filter(t=>["queued","running"].includes(t.state)).length;
     $("#cloudCount").textContent=count || "";
   };
-  async function init(){
+  async function init(usePersonal=!!space.name){
     if(!settings.code) throw Error("먼저 연수 코드로 입장하세요.");
     if(owner!==settings.code){ owner=settings.code; token=""; connected=null; repo=ref=""; }
     const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(owner));
     key="mudex.tasks."+Array.from(new Uint8Array(digest).slice(0,12)).join("-");
-    tasks=JSON.parse(localStorage.getItem(key)||"[]");
+    const fromVault=usePersonal&&!!space.name;
+    const list=fromVault?(await space.request("taskList")).tasks:JSON.parse(localStorage.getItem(key)||"[]");
+    personal=fromVault;
+    tasks=list;
     store();
   }
   async function request(id,method="GET",input){
-    const r=await fetch("/cloud/"+id,{method,headers:{Authorization:"Bearer "+owner,"Content-Type":"application/json"},body:input && JSON.stringify(input)});
+    if(personal){
+      if(method==="DELETE")return space.request("taskDelete",{id});
+      return space.request("taskRead",{id,summary:!!input?.summary});
+    }
+    const r=await fetch("/cloud/"+id,{method,headers:{Authorization:"Bearer "+owner,"Content-Type":"application/json"},body:method==="POST"?JSON.stringify(input):undefined});
     const data=await r.json().catch(()=>({error:"클라우드 서버 응답을 확인하세요."}));
     if (r.status===404 && method==="GET") return {state:"expired"};
     if (!r.ok || data.error) throw Error(data.error || "클라우드 요청 실패");
@@ -70,13 +86,24 @@ export function setupCloud({state,esc,context,saveProject,applyProject,icon}) {
   }
   async function open(page){
     document.body.classList.remove("drawer");
-    await init();
-    draft=context.message($("#input").value.trim());
-    if (context.images.length) draft=$("#input").value.trim();
+    const opening=!d.open;
+    if(opening)d.showModal();
+    epoch++;clearTimeout(timer);
+    body.textContent="작업 기록을 불러오고 있습니다…";
+    err("");busy=true;
+    ready=false;
+    try{await init();ready=true;}
+    catch(e){tasks=[];$("#cloudCount").textContent="";body.replaceChildren();err(e.message);return;}
+    finally{busy=false;}
+    if(opening)draft=context.images.length?$("#input").value.trim():context.message($("#input").value.trim());
     navigate(page);
-    d.showModal();
   }
-  for(const b of d.querySelectorAll("[data-page]")) b.onclick=()=>{ if(!busy) navigate(b.dataset.page); };
+  for(const b of d.querySelectorAll("[data-page]")) b.onclick=()=>{
+    if(busy)return;
+    const page=b.dataset.page;
+    if(!ready||personal&&page==="tasks")return open(page);
+    navigate(page);
+  };
   $("#closeCloud").onclick=()=>{if(!busy)d.close();};
   d.oncancel=e=>{if(busy)e.preventDefault();};
   d.onclose=()=>{epoch++;clearTimeout(timer);body.replaceChildren();};
@@ -85,7 +112,7 @@ export function setupCloud({state,esc,context,saveProject,applyProject,icon}) {
   $("#cloudNew").onclick=()=>open("new");
   $("#quickCloud").onclick=()=>open("new");
   $("#quickGit").onclick=()=>open("github");
-  if(settings.code) init();
+  if(settings.code) init().catch(()=>{});
 
   function gitPage(){
     const meta=connected?.meta;
@@ -133,16 +160,22 @@ export function setupCloud({state,esc,context,saveProject,applyProject,icon}) {
       priorCost:parent?(parent.priorCost||0)+(parent.cost||0):0, parent:parent?.id,version:(parent?.version||0)+1};
     const data={review:item.review,prompt:previous?"이전 작업 요약(참고용)\n"+previous.slice(0,1600)+"\n\n후속 요청\n"+prompt:prompt,model:DEFAULT_MODEL,effort:DEFAULT_EFFORT,files:inputs};
     if(new Blob([JSON.stringify(data)]).size>128000)throw Error("요청 전체가 128KB를 넘습니다. 파일을 줄여 주세요.");
-    if(!item.review)await saveSource(item.id,{...source,inputs});
-    try{await request(item.id,"POST",data);}
-    catch(e){await forgetSource(item.id);throw e;}
+    if(personal){
+      const receipt=await space.request("taskSubmit",{id:item.id,title:item.title,meta:item.meta,parent:item.parent,input:data});
+      Object.assign(item,receipt.task);
+      if(source.project)origins.set(item.id,source.project);
+    }else{
+      if(!item.review)await saveSource(item.id,{...source,inputs});
+      try{await request(item.id,"POST",data);}
+      catch(e){await forgetSource(item.id);throw e;}
+    }
     tasks.unshift(item);store();navigate("tasks");
   }
   function compose(){
     const job=state.job;
     const local=(job?.files||[]).filter(f=>validPath(f.file)&&f.size<120000).map(f=>({path:f.file,size:f.size}));
     body.innerHTML=`<h2>클라우드에서 작업하기</h2>
-      <p>선택한 파일과 요청을 서버로 보냅니다. 비교용 원본은 이 브라우저에 저장합니다. 탭을 닫아도 AI가 계속 작업합니다. 결과는 완료 후 24시간 동안 보관합니다.</p>
+      <p>${personal?esc(space.name)+" · 개인 보관함에 선택한 원본과 결과를 저장합니다. 같은 개인 키로 이어서 작업할 수 있습니다. 제출 후 최대 24시간, 연수가 종료되면 그 전에 만료됩니다.":"선택한 파일과 요청을 서버로 보냅니다. 원본과 작업 목록은 이 브라우저에 남습니다. 결과는 완료 후 24시간 보관합니다."}</p>
       ${context.images.length?'<p>이미지는 일반 대화에서만 전송됩니다. 클라우드에는 선택한 텍스트 파일만 보냅니다.</p>':""}
       <label>작업 요청<textarea id="taskPrompt" rows="4" placeholder="구현할 기능이나 검토할 내용을 적어 주세요."></textarea></label>
       <div class="sourceRow"><label>소스<select id="source">${connected?`<option value="git">${esc(connected.meta.repo)} · ${esc(connected.meta.branch)}</option>`:""}${job?`<option value="local">${esc(job.id)}</option>`:""}<option value="none">빈 프로젝트</option></select></label>
@@ -195,30 +228,60 @@ export function setupCloud({state,esc,context,saveProject,applyProject,icon}) {
     });
   }
   function historyPage(){
-    body.innerHTML=`<h2>클라우드 작업</h2>${tasks.length?"":"<p>이 브라우저에서 제출한 작업이 여기에 표시됩니다.</p>"}<div id="remoteJobs"></div><div class="cloudActions"><button class="solid" id="another">새 작업</button></div>`;
+    body.innerHTML=`<h2>클라우드 작업</h2>
+      <div class="taskScope"><div><b>${personal?esc(space.name)+" · 개인 보관함":"이 브라우저"}</b>
+      <small>${personal?"다른 기기에서도 같은 개인 키로 열 수 있습니다.":"개인 키로 로그인하면 새 작업을 다른 기기에서 이어갈 수 있습니다."}</small></div>
+      <button id="changeScope">${personal?"브라우저 기록":space.name?"개인 보관함":"개인 키 로그인"}</button></div>
+      ${tasks.length?"":"<p>보관 중인 작업이 없습니다.</p>"}<div id="remoteJobs"></div><div class="cloudActions"><button class="solid" id="another">새 작업</button></div>`;
+    action("#changeScope",async()=>{
+      if(!space.name){d.close();space.open();return;}
+      await init(!personal);navigate("tasks");
+    });
     action("#another",()=>navigate("new"));
     const generation=epoch;
+    const expiry=t=>t.expires?(t.cost==null?"":" · ")+new Date(t.expires).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})+" 만료":"";
     const draw=()=>{
-      $("#remoteJobs").innerHTML=tasks.map((t,i)=>`<button class="remoteJob" data-task="${i}"><span>${t.version>1?"v"+Number(t.version)+" · ":""}${esc(t.title)}<small>${esc(t.meta?.repo||t.model)} · ${new Date(t.at).toLocaleString("ko-KR")}</small><small>${costText(t)}</small></span><b>${statuses[t.state]||"확인 중"}</b></button>`).join("");
+      $("#remoteJobs").innerHTML=tasks.map((t,i)=>`<button class="remoteJob" data-task="${i}"><span>${t.version>1?"v"+Number(t.version)+" · ":""}${esc(t.title)}<small>${esc(t.meta?.repo||t.model)} · ${new Date(t.at).toLocaleString("ko-KR")}</small><small>${costText(t)}${expiry(t)}</small></span><b>${statuses[t.state]||"확인 중"}</b></button>`).join("");
       for(const b of body.querySelectorAll("[data-task]")) action('[data-task="'+b.dataset.task+'"]',()=>detail(tasks[+b.dataset.task]));
     };
     draw();
     async function update(){
+      if(busy){timer=setTimeout(update,1000);return;}
       const pending=tasks.filter(t=>["queued","running"].includes(t.state));
-      if(!pending.length)return;
+      if(!pending.length&&!personal)return;
       try{
-        await Promise.all(pending.map(async t=>{updateTask(t,await request(t.id));}));
+        if(!pending.length){
+          const {tasks:list}=await space.request("taskList");
+          if(generation!==epoch)return;
+          if(JSON.stringify(list)!==JSON.stringify(tasks)){
+            tasks=list;store();navigate("tasks");return;
+          }
+          timer=setTimeout(update,30000);
+          return;
+        }
+        await Promise.all(pending.map(async t=>{updateTask(t,await request(t.id,"GET",{summary:true}));}));
         if(generation!==epoch)return;
         draw();store();timer=setTimeout(update,4000);
-      }catch(e){if(generation===epoch)err(e.message);}
+      }catch(e){
+        if(generation!==epoch)return;
+        if(personal&&[403,404].includes(e.status))return open("tasks");
+        err(e.message);
+      }
     }
-    update();
+    if(tasks.some(t=>["queued","running"].includes(t.state)))timer=setTimeout(update,0);
+    else if(personal)timer=setTimeout(update,30000);
   }
   async function detail(item){
-    const result=await request(item.id);
+    let result;
+    try{result=await request(item.id);}
+    catch(e){
+      if(personal&&[403,404].includes(e.status))await open("tasks");
+      throw e;
+    }
     epoch++;clearTimeout(timer);
     updateTask(item,result);store();
-    const source=item.state==="done"?await readSource(item.id):null;
+    const source=item.state!=="done"?null:personal?result.source:await readSource(item.id);
+    if(personal&&source&&origins.has(item.id))source.project=origins.get(item.id);
     const files=result.files||[],meta=item.meta;
     const current=item.review?[]:mergeFiles(source?.inputs||[],files);
     const changes=changesOf(source?.base||[],current);
@@ -238,6 +301,23 @@ export function setupCloud({state,esc,context,saveProject,applyProject,icon}) {
       ${changes.length && meta && !item.pr?'<button class="solid" id="createPull">초안 PR 만들기</button>':""}
       ${item.pr?.startsWith("https://github.com/")?`<a href="${esc(item.pr)}" target="_blank" rel="noreferrer">PR 열기 ↗</a>`:""}</div>`;
     body.scrollTop=0;
+    if(personal){
+      const generation=epoch;
+      const check=async()=>{
+        if(generation!==epoch)return;
+        if(!busy){
+          try{await request(item.id,"GET",{summary:true});}
+          catch(e){
+            if(generation===epoch&&!busy){
+              body.replaceChildren();tasks=[];store();err(e.message);
+            }
+            return;
+          }
+        }
+        if(generation===epoch)timer=setTimeout(check,30000);
+      };
+      timer=setTimeout(check,Math.max(0,Math.min(item.expires-Date.now(),30000)));
+    }
     if(item.linked||item.review)showChecks(body.querySelector(".commitChecks"),github(token),item.linked||meta,esc,true);
     const selected=()=>Array.from(body.querySelectorAll("[data-pick]:checked"),b=>changes[Number(b.dataset.pick)]);
     const checkedFiles=()=>selected().map(c=>({path:c.path,content:c.after}));
@@ -251,7 +331,7 @@ export function setupCloud({state,esc,context,saveProject,applyProject,icon}) {
     });
     action("#deleteTask",async()=>{
       if(!confirm("클라우드 기록과 결과를 삭제할까요? 이미 시작한 AI 요청에는 비용이 발생할 수 있습니다."))return;
-      await request(item.id,"DELETE");await forgetSource(item.id);tasks=tasks.filter(t=>t!==item);store();navigate("tasks");
+      await request(item.id,"DELETE");origins.delete(item.id);if(!personal)await forgetSource(item.id);tasks=tasks.filter(t=>t!==item);store();navigate("tasks");
     });
     action("#saveFiles",async()=>{
       const snapshot=mergeFiles(source?.base||[],checkedFiles());
@@ -265,6 +345,7 @@ export function setupCloud({state,esc,context,saveProject,applyProject,icon}) {
       if(!confirm(meta.repo+" → "+meta.branch+"에 대한 새 브랜치와 초안 PR을 만들까요? 같은 경로의 파일은 브랜치에서 전체 교체됩니다.\n"+chosen.map(f=>f.path).join("\n")))return;
       item.linked=await github(token).pull(meta,item.title,chosen,true);
       item.pr=item.linked.url;
+      if(personal)await space.request("taskLink",{id:item.id,linked:item.linked});
       store();await detail(item);
     });
   }

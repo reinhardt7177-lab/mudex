@@ -4,7 +4,7 @@ export { validPath };
 const relay = "https://nqspbiprvsbjluqpjvpo.supabase.co/functions/v1/mudex-relay";
 const reply = (body,status=200) => Response.json(body,{status,headers:{"cache-control":"no-store"}});
 const fail = (error,status) => reply({error},status);
-const goodFiles = files => Array.isArray(files) && files.length <= 16 &&
+export const goodFiles = files => Array.isArray(files) && files.length <= 16 &&
   files.every(f => validPath(f?.path) && typeof f.content === "string") &&
   new Set(files.map(f=>f.path.toLowerCase())).size === files.length;
 export async function cloudRequest(req,env) {
@@ -15,6 +15,8 @@ export async function cloudRequest(req,env) {
   if (!/^Bearer [a-zA-Z0-9_-]{3,128}$/.test(auth)) return fail("연수 코드로 입장해 주세요.",401);
   if (req.headers.has("origin") && req.headers.get("origin") !== url.origin) return fail("요청 출처를 확인하세요.",403);
   try {
+    const status=await fetch(relay+"/status",{headers:{Authorization:auth},redirect:"manual"});
+    if(!status.ok)return fail("연수 코드와 사용 기간을 확인하세요.",403);
     if (req.method === "POST") {
       const len = req.headers.get("content-length");
       if (len && +len > 128000) return fail("선택한 파일이 너무 큽니다.",413);
@@ -23,8 +25,6 @@ export async function cloudRequest(req,env) {
       const body = JSON.parse(raw);
       if (!goodFiles(body.files) || typeof body.prompt !== "string" || !body.prompt.trim()) return fail("파일 또는 요청 내용을 확인하세요.",400);
       if (body.model !== DEFAULT_MODEL) return fail("대화 모델을 다시 선택하세요.",400);
-      const status = await fetch(relay+"/status",{headers:{Authorization:auth}});
-      if (!status.ok) return fail("연수 코드와 사용 한도를 확인하세요.",status.status);
       const { models } = await status.json();
       if (!models?.includes(body.model)) return fail("현재 사용할 수 없는 모델입니다.",400);
       req = new Request(url,{method:"POST",headers:{Authorization:auth},body:raw});
@@ -77,32 +77,35 @@ export class CloudJob {
     if(req.method==="POST"){
       const input=await req.json();
       if(await db.get("job")) return fail("이미 제출한 작업입니다.",409);
-      await db.put("job",{state:"queued",auth:req.headers.get("authorization"),input});
+      const expires=Number(req.headers.get("X-Expires"))||undefined;
+      await db.put("job",{state:"queued",expires,auth:req.headers.get("authorization"),input});
       await db.setAlarm(Date.now()+100);
       return reply({state:"queued"},202);
     }
     const job=await db.get("job");
-    if(!job) return fail("작업이 없거나 보관 기간이 끝났습니다.",404);
+    if(!job||job.expires<=Date.now()) return fail("작업이 없거나 보관 기간이 끝났습니다.",404);
     if(req.method==="DELETE"){
       await db.deleteAlarm(); await db.deleteAll();
       return reply({state:"deleted"});
     }
-    const {auth,input,...view}=job;
+    const {auth,input,expires,...view}=job;
     return reply(view);
   }
   async alarm(){
     const db=this.db, job=await db.get("job");
     if(!job) return;
-    if(job.state==="done" || job.state==="error") { await db.deleteAll(); return; }
+    if(job.expires<=Date.now() || job.state==="done" || job.state==="error") { await db.deleteAll(); return; }
     let result={state:"error",summary:"작업이 중단됐습니다. 자동 재요청하지 않았습니다."};
     if(job.state==="queued"){
-      await db.put("job",{state:"running"});
-      await db.setAlarm(Date.now()+240000);
+      await db.put("job",{state:"running",expires:job.expires});
+      await db.setAlarm(Math.min(job.expires||Infinity,Date.now()+240000));
       try { result=await generate(job); }
       catch(e){ result.summary=e.message.startsWith("AI 요청") ? e.message : "완성된 결과를 받지 못했습니다. 요청을 줄여 다시 시도하세요."; }
     }
     if(!(await db.get("job"))) return;
-    await db.put("job",result);
-    await db.setAlarm(Date.now()+86400000);
+    const expires=Math.min(job.expires||Infinity,Date.now()+86400000);
+    if(expires<=Date.now()){await db.deleteAll();return;}
+    await db.put("job",{...result,expires});
+    await db.setAlarm(expires);
   }
 }

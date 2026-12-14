@@ -28,12 +28,25 @@ async function main() {
     const env={VAULT:{idFromName:k=>k,get:k=>{
       if(!vaults.has(k)){
         const db=new DatabaseSync(":memory:");
-        const store={sql:{exec:(q,...args)=>db.prepare(q).all(...args)},transactionSync:cb=>cb()};
-        vaults.set(k,new WorkspaceVault({storage:store}));
+        const store={setAlarm:async()=>{},sql:{exec:(q,...args)=>db.prepare(q).all(...args)},transactionSync:cb=>cb()};
+        vaults.set(k,new WorkspaceVault({storage:store},env));
       }
       return vaults.get(k);
     }}};
-    global.fetch=async url=>{assert(url.endsWith("/status"));return new Response("{}");};
+    const {CloudJob}=await import("./src/cloud.js");
+    const jobs=new Map();
+    env.TASKS={idFromName:k=>k,get:k=>{
+      if(!jobs.has(k)){
+        const m=new Map();
+        jobs.set(k,new CloudJob({storage:{get:k=>m.get(k),put:(k,v)=>m.set(k,v),deleteAll:()=>m.clear(),setAlarm:()=>{},deleteAlarm:()=>{}}}));
+      }
+      return jobs.get(k);
+    }};
+    global.fetch=async (url,opts)=>{
+      if(url.endsWith("/status"))return Response.json({models:["gpt-6.1-terra"]});
+      calls.push(JSON.parse(opts.body));
+      return Response.json({mudex:{cost_usd:0.015},output:[{content:[{type:"output_text",text:JSON.stringify({summary:"Synced result",files:[{path:"main.js",content:"document.body.append('Updated')"}]})}]}]});
+    };
     const prod="https://mudex.mumuworld.com";
     const base=process.env.MUDEX_SITE||("http://127.0.0.1:"+server.address().port);
     async function prepare(p){
@@ -60,6 +73,10 @@ async function main() {
     assert(!JSON.stringify(await page.evaluate(()=>({...localStorage}))).includes(key));
     await page.click("#keySaved");
     await page.click("#pushSpace");
+    await page.click("#privateSpace",{timeout:3000});
+    await page.frameLocator("#privateFrame").getByText("Score saved").waitFor({timeout:3500});
+    assert.equal(await page.locator("#previewLink").count(),0);
+    await page.click("#endPrivate");
     await page.click("#makePreview");
     const preview=await page.locator("#previewLink").getAttribute("href");
     await page.click("#releaseSpace");
@@ -75,21 +92,66 @@ async function main() {
     await external.getByText("Score saved").waitFor({timeout:3000});
     await external.close();
     await page.screenshot({path:path.join(require("os").tmpdir(),"mudex-space.png")});
+    await page.click("#closeSpace");
+    await page.click("#cloudNew");
+    await page.fill("#taskPrompt","Personal quiz edit");
+    for(const box of await page.locator("#pickFiles input[type=checkbox]").all())await box.check();
+    await page.click("#submitTask");
+    await page.waitForSelector("[data-task]");
+    assert(!(await page.evaluate(()=>JSON.stringify(localStorage))).includes("Personal quiz edit"));
+    await [...jobs.values()][0].alarm();
+    await page.click("#closeCloud");
     const second=await browser.newPage({viewport:{width:390,height:844}});
     second.setDefaultTimeout(11000);
     await prepare(second);
     await second.click("#showSide");await second.click("#openSpace");
     await second.fill("#accountKey",key);await second.click("#loginAccount");
+    await second.click("#accountTasks");
+    await second.locator("[data-task]").first().click();
+    await second.getByText("Synced result",{exact:true}).waitFor();
+    assert.equal(await second.locator("#applyFiles").count(),0);
+    await second.click("#continueTask");
+    await second.fill("#followText","Next device");
+    await second.click("#sendFollow");
+    await second.waitForFunction(()=>document.querySelectorAll("[data-task]").length===2);
+    await [...jobs.values()][1].alarm();
+    assert(calls[1].input.includes("Updated"));
+    await second.locator("[data-task]").first().click();
+    await second.getByText("Synced result",{exact:true}).waitFor();
+    await second.screenshot({path:path.join(require("os").tmpdir(),"mudex-personal.png")});
+    await page.click("#openCloud");
+    await page.locator("[data-task]").first().click();
+    await page.getByText("Next device",{exact:true}).waitFor();
+    await second.click("#deleteTask");
+    await second.waitForFunction(()=>document.querySelectorAll("[data-task]").length===1);
+    await page.click('[data-page="tasks"]');
+    await page.waitForFunction(()=>document.querySelectorAll("[data-task]").length===1,{},{timeout:3000});
+    await page.click("#changeScope");
+    assert.equal(await page.locator("[data-task]").count(),0);
+    await page.click("#changeScope");
+    await page.waitForSelector("[data-task]");
+    await page.click("#closeCloud");
+    await second.click("#closeCloud");
+    await second.click("#showSide");
+    await second.click("#openSpace");
     await second.click("[data-space-id]");
     await second.screenshot({path:path.join(require("os").tmpdir(),"mudex-space-phone.png")});
     await second.click("#pullSpace");
     await second.click("#showPanel");
     await second.frameLocator(".pvframe").getByText("Shared quiz").waitFor();
+    await page.click("#openSpace");
+    await page.click("[data-space-id]");
     await page.click("#stopSpace");
     await page.waitForSelector("#liveLink",{state:"detached"});
     assert.equal((await spaceRequest(new Request(url),env)).status,404);
+    await page.click("#spaceBack");
+    await page.click("#spaceLogout");
+    await page.click("#closeSpace");
+    await page.click("#openCloud");
+    await page.getByText("개인 키 로그인",{exact:true}).waitFor();
+    assert.equal(await page.locator("[data-task]").count(),0);
     assert.deepEqual(errors,[]);
-    console.log("Space UI cross-device restore, publish, unpublish passed");
+    console.log("Space UI private preview, cross-device history, deletion, logout, restore and publication passed");
   } finally { await browser.close(); }
 }
 main().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>server.close());
