@@ -25,3 +25,11 @@ await assert.rejects(applyChanges(w,[{path:"../bad.js",before:null,after:"ok"}],
 assert.deepEqual(lineDiff("a\nb\nc","a\nx\nc").map(r=>r.kind),["same","del","add","same"]);
 assert.equal(totalCost([{type:"cost",cost_usd:0.01},{type:"cost",cost_usd:0.02},{type:"done",cost_usd:0.01}]),0.03);
 console.log("Version, conflict, rollback, diff and cost checks passed");
+
+import {phaserIterationFix} from "./public/preview.js";
+const issue="Uncaught TypeError: this.items.children.iterate is not a function";
+const markup='<script>class Example extends Phaser.Scene { update(){this.items.children.iterate(x=>x.step())} }</script>';
+assert.equal(phaserIterationFix(markup,issue)?.after,markup.replace("children.iterate","getChildren().slice().forEach"));
+assert.equal(phaserIterationFix(markup+markup,issue),null);
+assert.equal(phaserIterationFix(markup,"Other failure"),null);
+assert.equal(phaserIterationFix(markup.replace('Phaser','Test'),issue),null);

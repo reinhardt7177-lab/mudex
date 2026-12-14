@@ -113,3 +113,16 @@ export async function checkPage(job,path,seconds=2.5){
     return view.result();
   } finally {view?.cleanup();frame.remove();}
 }
+
+// Only offer a migration for the exact failing group expression, never rewrite the engine bundle.
+export function phaserIterationFix(html,issue){
+  const match=String(issue).match(/\b(this\.[a-zA-Z_$][\w$]*)\.children\.iterate is not a function\b/);
+  if(!match||!/\bPhaser\./.test(html))return null;
+  const find=match[1]+".children.iterate(";
+  const replace=match[1]+".getChildren().slice().forEach(";
+  const pos=html.indexOf(find);
+  if(pos<0||pos!==html.lastIndexOf(find))return null;
+  const head=html.slice(0,pos);
+  if(head.lastIndexOf("<script")<=head.lastIndexOf("</script"))return null;
+  return {find,replace,after:html.slice(0,pos)+replace+html.slice(pos+find.length)};
+}

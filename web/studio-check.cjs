@@ -212,6 +212,15 @@ async function main() {
     const [popup]=await Promise.all([page.context().waitForEvent("page"),page.click(".pvbar a")]);
     await popup.frameLocator("iframe").locator("canvas").waitFor({timeout:6000});
     await popup.close();
+    await page.click("#newJob");
+    await page.fill(".modal input","호환 확인");
+    await page.click(".modal .pri");
+    await page.getByRole("heading",{name:"호환 확인"}).waitFor();
+    const sample='<script>const Phaser={Scene:class{}};class Scene extends Phaser.Scene{update(){this.items={children:{},getChildren:()=>[1]};this.items.children.iterate(x=>document.body.innerText="Running")}};onload=()=>new Scene().update()</script>';
+    await page.setInputFiles("#filePick",{name:"sample.html",mimeType:"text/html",buffer:Buffer.from(sample)});
+    await page.getByText("Phaser 호환 수정 · 무료",{exact:true}).click();
+    await page.frameLocator(".pvframe").getByText("Running",{exact:true}).waitFor();
+    assert(errors.includes("this.items.children.iterate is not a function"));
     await page.reload();
     await page.waitForSelector("#model");
     if (process.argv[4]) {
@@ -235,7 +244,7 @@ async function main() {
     await visitor.waitForSelector("#entry");
     await visitor.screenshot({path:path.join(require("os").tmpdir(),"mudex-entry.png")});
     await visitor.close();
-    assert.deepEqual(errors.filter(e=>e!=="sample failure"),[]);
+    assert.deepEqual(errors.filter(e=>e!=="sample failure" && e!=="this.items.children.iterate is not a function"),[]);
     console.log("studio checks passed");
   } finally { await browser.close(); }
 }

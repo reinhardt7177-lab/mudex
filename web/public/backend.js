@@ -383,7 +383,7 @@ export async function reviseProject(id,revision){
   if(running.has(id))throw Error("작업이 끝난 뒤 다시 시도하세요.");
   if(!(await listProjects()).includes(id))throw Error("프로젝트를 찾지 못했습니다.");
   const w=ws(id);
-  if(revision.changes)await applyChanges(w,revision.changes,"클라우드 적용");
+  if(revision.changes)await applyChanges(w,revision.changes,revision.title||"클라우드 적용");
   else await restore(w,revision.id,revision.path);
   const history=await readJson(w,".mudex/messages.json",[]);
   if(history.length){

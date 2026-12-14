@@ -1,7 +1,7 @@
 import {validPath} from "./paths.js";
 import {diffView, totalCost} from "./versions.js";
 import {projectHistory, reviseProject} from "./backend.js";
-import { mountPreview } from "./preview.js";
+import { mountPreview, phaserIterationFix } from "./preview.js";
 import { setupCloud } from "./cloud-ui.js";
 // 무덱스 화면(웹판). /api와 실시간 이벤트는 backend.js가 브라우저 안에서 받아 처리한다.
 import { MODEL_LABEL, terraAvailable } from "./models.js";
@@ -757,6 +757,25 @@ function renderRight() {
           autosize(); $("#input").focus();
         };
         warning.append(btn);
+        if(message.includes(".children.iterate is not a function") && validPath(target.file)){
+          const id=S.jobId, path=target.file;
+          fileBlob(id,path).then(async blob=>{
+            const before=await blob.text(),fix=phaserIterationFix(before,message);
+            if(!fix || !frame.isConnected)return;
+            const migrate=document.createElement("button");
+            migrate.className="btn";migrate.textContent="Phaser 호환 수정 · 무료";
+            migrate.onclick=async()=>{
+              if(S.running||S.sending||S.uploading)return toast("작업 종료 후 수정하세요.");
+              if(!confirm(path+"에서 오류가 난 호출 한 곳을 바꾸고 다시 실행할까요?\n\n"+fix.find+"…)\n→ "+fix.replace+"…)\n\n변경 탭에서 되돌릴 수 있습니다."))return;
+              migrate.disabled=true;
+              try {
+                await reviseProject(id,{title:"Phaser 호환 수정",changes:[{path,before,after:fix.after}]});
+                if(id===S.jobId)await refreshJob();
+              }catch(e){migrate.disabled=false;toast(e.message);}
+            };
+            warning.prepend(migrate);
+          }).catch(()=>{});
+        }
       };
       mountPreview(frame,S.jobId,target.file,problem).catch(e=>problem(e.message));
     }
