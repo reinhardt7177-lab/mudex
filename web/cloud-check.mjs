@@ -51,3 +51,17 @@ assert.equal(review.summary,"ok");
 assert.deepEqual(review.files,[]);
 await run("DELETE");
 console.log('Cloud job auth, isolation, output, cleanup passed');
+
+const {repairPlan,validRepairOutput}=await import("./public/repair-plan.js");
+const project=[{path:"package.json",content:'{"scripts":{"test":"node a.js"}}'},...data.files,{path:"main.test.js",content:"test()"}];
+const plan=stage=>repairPlan({run:{stage,state:"failed"}},project);
+assert.deepEqual(plan("install").candidates.map(f=>f.path),["package.json"]);
+assert.deepEqual(plan("build").candidates.map(f=>f.path),["package.json","abc.js"]);
+assert.equal(plan("queued"),null);
+assert.equal(repairPlan({run:{stage:"install",state:"cancelled"}},project),null);
+assert(!validRepairOutput(project,[{path:"abc.js",content:"before"}]));
+assert(!validRepairOutput(project,[{path:"main.test.js",content:"skip()"}]));
+assert(!validRepairOutput(project,[{path:"package.json",content:"{}"}]));
+assert(!validRepairOutput(project,[{path:"other.js",content:"added"}]));
+assert(validRepairOutput(project,[{path:"abc.js",content:"fixed"}]));
+console.log("Repair stages, protected tests, scope and unchanged output checks passed");

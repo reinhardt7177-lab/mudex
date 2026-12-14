@@ -33,7 +33,7 @@ export class PersonalTasks {
     this.sql.exec("DELETE FROM work WHERE expires<=?",Date.now());
     await this.schedule();
   }
-  async handle(a,headers){
+  async handle(a,headers,repair=null){
     const now=Date.now(),id=a.id;
     this.sql.exec("DELETE FROM work WHERE expires<=?",now);
     if(a.action==="taskList"){
@@ -84,10 +84,20 @@ export class PersonalTasks {
         title:String(a.title||input.prompt).slice(0,68),parent:parent?.id,version:(parent?.version||0)+1,
         priorCost:parent?(parent.priorCost||0)+(parent.cost||0):0};
       inheritPull(card,parent);
-      const source=card.review?null:{meta,inputs:input.files,base:prior?.base||input.files};
-      this.sql.exec("INSERT INTO work VALUES (?,?,?,?)",id,expires,JSON.stringify(card),JSON.stringify(source));
+      const source=card.review?null:{meta,inputs:repair?.inputs||input.files,base:prior?.base||input.files};
+      if(repair){
+        if(!parent||parent.review||parent.repairedBy||parent.repair)return fail(409,"이미 1회 수정을 사용했습니다. 작업 기록을 확인하세요.");
+        card.repair=true;
+        source.repair={scenario:repair.scenario,stage:repair.stage,key:repair.key};
+        parent.repairedBy=id;
+      }
+      // Claim the parent and insert the child before yielding to another device.
+      this.store.transactionSync(()=>{
+        if(repair)this.sql.exec("UPDATE work SET card=? WHERE id=?",JSON.stringify(parent),parent.id);
+        this.sql.exec("INSERT INTO work VALUES (?,?,?,?)",id,expires,JSON.stringify(card),JSON.stringify(source));
+      });
       await this.schedule();
-      const res=await run("POST",{model:DEFAULT_MODEL,review:card.review,prompt:input.prompt,files:input.files},expires);
+      const res=await run("POST",{model:DEFAULT_MODEL,review:card.review,repair:!!repair,prompt:input.prompt,files:input.files},expires);
       if(!res.ok){
         this.sql.exec("DELETE FROM work WHERE id=?",id);
         return fail(res.status,"작업이 접수되지 않았습니다. 기록을 확인하세요.");

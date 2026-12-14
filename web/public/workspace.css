@@ -241,6 +241,14 @@ body[data-studio=video] #openSpace {display:none}
 #verifyTask [data-screen] span {color:var(--mint);font-size:12px}
 .trialIssue {font-size:13px;line-height:1.5;margin-bottom:6px}
 .verifyButtons {justify-content:flex-end;flex-wrap:wrap;margin-top:14px}
+#repairPanel {margin-top:14px;border-top:1px solid var(--line);padding-top:12px;font-size:13px;line-height:1.6;color:var(--sub)}
+#verifyTask #repairOptions {margin:0;scroll-margin-block:18px}
+#repairOptions summary {font-weight:600}
+#repairOptions .repairSummary {white-space:pre-line;margin:10px 0;color:var(--sub)}
+#repairOptions .fileOptions {margin:4px 0 8px}
+#repairOptions label {padding:5px 0}
+#repairOptions small {font-size:12px}
+#repairOptions .verifyButtons {justify-content:space-between;margin-top:8px}
 .cloudPanel.trialViewer {width:min(96vw,1320px);height:94dvh;max-height:94dvh}
 .trialViewport {position:relative;flex:1;min-height:0;overflow:hidden;margin:10px;display:grid;place-items:center}
 .trialViewer iframe {position:absolute;border:none;background:white;transform-origin:center;border-radius:8px;max-width:none;max-height:none}

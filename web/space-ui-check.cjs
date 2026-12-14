@@ -45,6 +45,10 @@ async function main() {
     global.fetch=async (url,opts)=>{
       if(url.endsWith("/status"))return Response.json({models:["gpt-6.1-terra"]});
       calls.push(JSON.parse(opts.body));
+      if(calls.at(-1).input.includes("검사 실패 수정")){
+        const files=[{path:"main.js",content:"document.body.append('Fixed')"}];
+        return Response.json({output:[{content:[{type:"output_text",text:JSON.stringify({summary:"Repair complete",files})}]}]});
+      }
       if(calls.at(-1).input.includes("Follow PR")){
         const files=[{path:"main.js",content:"second"},{path:"color.css",content:"body{color:red}"}];
         return Response.json({output:[{content:[{type:"output_text",text:JSON.stringify({summary:"Follow-up",files})}]}]});
@@ -124,6 +128,10 @@ async function main() {
     await second.click('[data-screen="390"]');
     await second.frameLocator("#trialFrame").getByText("Updated",{exact:false}).first().waitFor();
     await second.click("#exitTrial");
+    await second.click("#repairOptions summary");
+    await second.locator("#repairOptions").scrollIntoViewIfNeeded();
+    assert(await second.locator(".cloudPanel[open] .cloudBody").evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await second.screenshot({path:path.join(require("os").tmpdir(),"mudex-repair-mobile.png")});
     await second.click("#trialFix");
     assert.match(await second.inputValue("#followText"),/390px/);
     await second.locator("[data-pick]").first().uncheck();
@@ -275,6 +283,86 @@ async function main() {
       const job=[...jobs.values()].find(job=>job.db.get("job")?.state==="queued");
       assert(job);await job.alarm();
     };
+    await page.click('[data-page="tasks"]');
+    await page.locator("[data-task]").filter({hasText:"Personal quiz edit"}).first().click();
+    await page.waitForSelector('[data-screen="390"][data-ok="true"]');
+    await page.locator("[data-pick]").first().check();
+    await page.click("#testSelection");
+    await page.waitForSelector('[data-screen="390"][data-ok="false"]');
+    await page.click("#repairOptions summary");
+    await page.locator("#repairOptions label").filter({hasText:"index.html"}).locator("input").uncheck();
+    await page.screenshot({path:path.join(require("os").tmpdir(),"mudex-repair.png")});
+    await page.click("#repairOnce");
+    await page.waitForSelector("#parentTask");
+    await finishNext();
+    await page.waitForSelector('[data-screen="390"][data-ok="true"]');
+    assert.equal(await page.inputValue("#trialSteps"),"Play → 123");
+    assert.match(await page.innerText("#verifyTask"),/두 화면 통과/);
+    assert.deepEqual(JSON.parse(calls.at(-1).input).files.map(f=>f.path),["main.js"]);
+    assert.equal(calls.length,4);
+    await page.click("#parentTask");
+    await page.click("#openRepair");
+    await page.waitForSelector('[data-screen="390"][data-ok="true"]');
+    assert.equal(calls.length,4);
+    // Fail the isolated test twice. A rebuild requires a separate gesture, and failure never requeues the model.
+    const retryId=crypto.randomUUID();
+    const sample={action:"taskCopy",id:retryId,title:"Failed test",files:[{path:"package.json",content:'{"scripts":{"test":"node main.test.js"}}'},
+      {path:"main.test.js",content:"check()"},{path:"main.js",content:"function check(){}"}]};
+    const copied=await spaceRequest(new Request(prod+"/space/account",{method:"POST",headers:{origin:prod,Authorization:"Bearer test","X-Mudex-Key":key},body:JSON.stringify(sample)}),env);
+    assert.equal(copied.status,200);
+    await page.click('[data-page="tasks"]');
+    await page.locator("[data-task]").filter({hasText:"Failed test"}).first().click();
+    await page.waitForSelector("#testSelection");
+    await page.click("#trialFlow summary");await page.fill("#trialSteps","Play -> Done");
+    const failTest=async()=>{
+      await page.click("#testSelection");
+      await page.waitForSelector("#stopTrial");
+      const inputs=await (await agent()).json();
+      assert.equal(inputs.files.length,3);
+      assert.equal((await agent({stage:"test"})).status,200);
+      assert.equal((await agent({error:true})).status,200);
+      await page.click("#pollTrial");
+      await page.getByText("실행 실패",{exact:true}).waitFor();
+    };
+    await failTest();
+    const failedRun=agent;
+    await page.click("#repairOptions summary");
+    assert.match(await page.innerText("#repairOptions"),/테스트 실패/);
+    await page.click("#repairOnce");
+    await page.waitForSelector("#parentTask");
+    await finishNext();
+    await page.getByText("재빌드 및 재검사",{exact:true}).waitFor();
+    assert.equal(agent,failedRun);
+    assert.equal(await page.inputValue("#trialSteps"),"Play → Done");
+    await failTest();
+    assert.match(await page.innerText("#repairPanel"),/자동 수정을 종료/);
+    assert.equal(await page.locator("#repairOnce").count(),0);
+    assert.equal(calls.length,5);
+    // Browser-only source snapshots retain the original when a proposed change also fails.
+    await page.click('[data-page="tasks"]');await page.click("#changeScope");
+    const posts=[];
+    await page.route("**/cloud/*",async r=>{
+      if(r.request().method()==="POST"){
+        posts.push({...r.request().postDataJSON(),url:r.request().url()});return r.fulfill({json:{state:"queued"}});
+      }
+      return r.fulfill({json:{state:"done",summary:"Browser",files:[{path:"index.html",content:"<h1 style='width:"+(r.request().url()===posts[0]?.url?490:450)+"px'>Too wide</h1>"}]}});
+    });
+    await page.click("#another");await page.selectOption("#source","none");
+    await page.fill("#taskPrompt","Browser screen");await page.click("#submitTask");
+    await page.locator("[data-task]").first().click();
+    await page.click("#testSelection");
+    await page.click("#repairOptions summary");
+    await page.evaluate(()=>{const original=window.confirm;window.confirm=()=>{window.confirm=original;return false;};});
+    await page.click("#repairOnce");
+    assert.equal(posts.length,1);
+    await page.click("#repairOnce");
+    await page.getByText(/자동 수정을 종료/).waitFor();
+    assert.equal(posts.length,2);
+    assert.equal(posts[1].repair,true);
+    assert.equal(await page.locator("#repairOnce").count(),0);
+    await page.click("#parentTask");await page.waitForSelector("#openRepair");
+    assert.match(await page.innerText("#trialBody"),/108px/);
+    await page.click('[data-page="tasks"]');await page.click("#changeScope");
     await require("./pull-flow.cjs")(page,finishNext);
     assert.deepEqual(errors,[]);
     console.log("Space UI private preview, cross-device history, deletion, logout, restore, isolated run cancellation and private build passed");

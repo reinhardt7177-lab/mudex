@@ -2,7 +2,7 @@ import {inheritPull} from "./pull-target.js";
 import {setupVerification} from "./verification.js";
 import {showChecks,showReviews} from "./checks.js";
 import {guidePicker} from "./guidance.js";
-import { saveSource,readSource,forgetSource,pruneSources } from "./task-sources.js";
+import { claimRepair,saveSource,readSource,forgetSource,pruneSources } from "./task-sources.js";
 import { mergeFiles,changesOf,diffView } from "./versions.js";
 import { DEFAULT_MODEL, DEFAULT_EFFORT, MODEL_LABEL, terraAvailable } from "./models.js";
 import { github, repoName } from "./github.js";
@@ -155,24 +155,36 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
       });
     });
   }
-  async function submit(prompt,inputs,source,parent=null,previous=""){
+  async function submit(prompt,inputs,source,parent=null,previous="",repair=null){
     if(!prompt.trim())throw Error("작업 요청을 입력하세요.");
     if(inputs.length>16)throw Error("파일이 16개를 초과했습니다. 프로젝트로 저장한 뒤 필요한 파일을 선택하세요.");
     const item={id:crypto.randomUUID(),review:!!source.review,title:prompt.split("\n")[0].slice(0,68),meta:source.meta,model:DEFAULT_MODEL,at:Date.now(),state:"queued",
       priorCost:parent?(parent.priorCost||0)+(parent.cost||0):0, parent:parent?.id,version:(parent?.version||0)+1};
+    if(repair){
+      item.repair=true;
+      item.title=("검사 수정 · "+parent.title).slice(0,68);
+    }
     if(!personal)inheritPull(item,parent);
-    const data={review:item.review,prompt:previous?"이전 작업 요약(참고용)\n"+previous.slice(0,1600)+"\n\n후속 요청\n"+prompt:prompt,model:DEFAULT_MODEL,effort:DEFAULT_EFFORT,files:inputs};
+    const data={repair:item.repair,review:item.review,prompt:previous?"이전 작업 요약(참고용)\n"+previous.slice(0,1600)+"\n\n후속 요청\n"+prompt:prompt,model:DEFAULT_MODEL,effort:DEFAULT_EFFORT,files:inputs};
     if(new Blob([JSON.stringify(data)]).size>128000)throw Error("요청 전체가 128KB를 넘습니다. 파일을 줄여 주세요.");
     if(personal){
-      const receipt=await space.request("taskSubmit",{id:item.id,title:item.title,meta:item.meta,parent:item.parent,input:data});
+      const receipt=repair?await space.request("checkRepair",{...repair.target,child:item.id,paths:inputs.map(f=>f.path)}):
+        await space.request("taskSubmit",{id:item.id,title:item.title,meta:item.meta,parent:item.parent,input:data});
       Object.assign(item,receipt.task);
       if(source.project)origins.set(item.id,source.project);
     }else{
-      if(!item.review)await saveSource(item.id,{...source,inputs,trial:undefined});
+      if(!item.review)await saveSource(item.id,{...source,inputs:repair?.all||inputs,trial:undefined,repairedBy:undefined,repair:repair?.context});
+      if(repair){
+        try{await claimRepair(parent.id,repair.target,item.id);}
+        catch(e){await forgetSource(item.id);throw e;}
+      }
       try{await request(item.id,"POST",data);}
       catch(e){await forgetSource(item.id);throw e;}
     }
-    tasks.unshift(item);store();navigate("tasks");
+    if(repair)parent.repairedBy=item.id;
+    tasks.unshift(item);store();
+    if(repair)return detail(item);
+    navigate("tasks");
   }
   function compose(){
     const job=state.job;
@@ -298,7 +310,7 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
     const target=!linked&&source&&item.state==="done"?item.pullTarget:null;
     const link=linked||target;
     body.innerHTML=`<h2>${esc(item.title)}</h2><p>v${Number(item.version||1)} · ${statuses[item.state]} · ${esc(item.model)} ${costText(item)}</p>
-      <p class="summary">${esc(result.summary||"작업 기록에서 진행 상황을 확인하세요.")}</p>
+      <p class="summary">${esc(result.summary||(item.repair?"AI가 수정 중입니다. 이 창에서 완료 후 재검사할 수 있습니다.":"작업 기록에서 진행 상황을 확인하세요."))}</p>
       ${item.parent && tasks.some(t=>t.id===item.parent)?'<button id="parentTask">이전 버전 열기</button>':""}
       ${item.state==="done"&&!source&&!item.review?"<p>이 브라우저에 비교 원본이 없습니다. 결과 파일만 저장할 수 있습니다.</p>":""}
       ${changes.length?`<h3>원본 대비 변경 · ${changes.length}개</h3>`:""}
@@ -319,7 +331,21 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
       ${changes.length && meta && !item.pr && !link?'<button class="solid" id="createPull">초안 PR 만들기</button>':""}
       ${!link&&item.pr?.startsWith("https://github.com/")?`<a href="${esc(item.pr)}" target="_blank" rel="noreferrer">PR 열기 ↗</a>`:""}</div>`;
     body.scrollTop=0;
-    if(personal){
+    if(item.repair&&["queued","running"].includes(item.state)){
+      const generation=epoch;
+      const poll=async()=>{
+        if(generation!==epoch)return;
+        if(busy){timer=setTimeout(poll,1000);return;}
+        try{
+          const next=await request(item.id,"GET",{summary:true});
+          if(generation!==epoch)return;
+          if(busy||["queued","running"].includes(next.state)){timer=setTimeout(poll,2400);return;}
+          busy=true;
+          try{await detail(item);}finally{busy=false;}
+        }catch(e){if(generation===epoch)err(e.message);}
+      };
+      timer=setTimeout(poll,1800);
+    }else if(personal){
       const generation=epoch;
       const check=async()=>{
         if(generation!==epoch)return;
@@ -428,6 +454,13 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
     body.setAttribute("aria-busy","true");
     try{
       await setupVerification({root,item,source,current,changes,selected,space,personal,action,esc,
+        onRepair:repair=>submit(repair.prompt,repair.files,source,item,"",repair),
+        onOpenRepair:async id=>{
+          await init(personal);
+          const child=tasks.find(t=>t.id===id);
+          if(!child)throw Error("수정 버전이 만료되었거나 삭제됐습니다.");
+          await detail(child);
+        },
         onCopy:async files=>{
           if(!space.name){d.close();space.open();return;}
           if(!confirm(space.name+"에 선택한 파일 "+files.length+"개를 비공개 검사 사본으로 최대 24시간 보관할까요? 브라우저 기록은 유지되며 별도로 삭제할 수 있습니다. AI 호출과 빌드는 시작하지 않습니다."))return;

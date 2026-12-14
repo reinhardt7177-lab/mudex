@@ -1,3 +1,5 @@
+import {repairPlan} from "../public/repair-plan.js";
+import {DEFAULT_MODEL} from "../public/models.js";
 import {snapshot,asAssets} from "../public/snapshot.js";
 import {changesOf,mergeFiles} from "../public/versions.js";
 import {reserve,finish,usage,runView} from "./runs.js";
@@ -39,7 +41,7 @@ export class Trials {
     const v=this.v;
     if(typeof a.id!=="string"||!v.tasks.item(a.id))return missing();
     let bundle;
-    if(["checkBuild","checkRecord"].includes(a.action)){
+    if(["checkBuild","checkRecord","checkRepair"].includes(a.action)){
       const result=await v.tasks.handle({action:"taskRead",id:a.id},headers);
       if(!result.ok)return result;
       const {source,files}=await result.json();
@@ -52,6 +54,19 @@ export class Trials {
       bundle=await snapshot(a.id,JSON.parse(row.card).version,source.base,current,a.selected);
       if(bundle.key!==a.key)return stale();
     }
+    if(a.action==="checkRepair"){
+      const row=v.tasks.item(a.id);
+      if(!row)return missing();
+      const old=JSON.parse(v.rows("SELECT data FROM trials WHERE task=?",a.id)[0]?.data||"null");
+      if(!old||old.key!==bundle.key||old.report?.at!==a.at||old.run?.id!==a.runId)return stale();
+      const plan=repairPlan(publicTrial(old),bundle.files);
+      if(!plan)return stale();
+      const files=plan.candidates.filter(f=>Array.isArray(a.paths)&&a.paths.includes(f.path));
+      if(!files.length||files.length!==a.paths.length)return fail(400,"수정할 관련 파일을 선택하세요.");
+      return v.tasks.handle({action:"taskSubmit",id:a.child,parent:a.id,title:"검사 수정 · "+JSON.parse(row.card).title,
+        input:{model:DEFAULT_MODEL,files,prompt:plan.prompt}},headers,
+        {inputs:bundle.files,scenario:plan.scenario,stage:plan.stage,key:bundle.key});
+    }
     return v.store.transactionSync(()=>this.commit(a,headers,bundle));
   }
   commit(a,headers,bundle){
@@ -60,7 +75,7 @@ export class Trials {
     const card=JSON.parse(row.card),owner=v.get("owner");
     if(!owner||card.review||card.state!=="done")return missing();
     const old=JSON.parse(v.rows("SELECT data FROM trials WHERE task=?",a.id)[0]?.data||"null");
-    const result=p=>reply({trial:publicTrial(p),usage:usage(owner)});
+    const result=p=>reply({trial:publicTrial(p),usage:usage(owner),repairedBy:card.repairedBy});
     if(a.action==="checkStatus")return result(old);
     if(a.action==="checkBuild"){
       if(active(old))return fail(409,"이 작업의 실행이 이미 진행 중입니다.");

@@ -1,6 +1,7 @@
 import {snapshot,asAssets} from "./snapshot.js";
 import {checkDocument,mountPreview,privateDocument} from "./preview.js";
-import {saveSource} from "./task-sources.js";
+import {repairPlan,testFile} from "./repair-plan.js";
+import {saveTrial} from "./task-sources.js";
 import {sourcePath} from "./site-paths.js";
 
 const device=width=>width===390?"모바일":"PC";
@@ -52,12 +53,13 @@ async function showScreen(root,html,width,scenario,caption){
   },1600);
 }
 
-export async function setupVerification({root,item,source,current,changes,selected,space,personal,action,esc,onFix,onCopy}){
+export async function setupVerification({root,item,source,current,changes,selected,space,personal,action,esc,onFix,onCopy,onRepair,onOpenRepair}){
   const $=s=>root.querySelector(s);
   const picks=[...root.parentElement.querySelectorAll("[data-pick]")];
   const {id}=item,rev=item.version||1;
   const active=()=>root.isConnected;
   let timer,trial,usage,html,bundle,building=false,stale=false,previousNote;
+  let repairedBy=source.repairedBy||item.repairedBy;
   const target=()=>({id,rev,key:bundle.key,selected:bundle.selected});
   let generation=0;
   const load=async()=>{
@@ -70,7 +72,7 @@ export async function setupVerification({root,item,source,current,changes,select
   const fields=()=>({id,key:trial.key,runId:trial.run.id});
   const request=(name,data)=>space.request("check"+name,data);
   const sync=async()=>{
-    if(personal)({trial,usage}=await request("Status",{id}));
+    if(personal)({trial,usage,repairedBy}=await request("Status",{id}));
     else trial=source.trial;
   };
   const assertCurrent=()=>{
@@ -99,6 +101,7 @@ export async function setupVerification({root,item,source,current,changes,select
     </details>
     <div id="trialRunner" hidden><label>비공개 실행 저장소<input id="trialRepo" placeholder="소유자/저장소"></label>
       <label>GitHub 토큰<input id="trialToken" type="password" autocomplete="off"></label><small id="trialQuota"></small></div>
+    <div id="repairPanel" hidden></div>
     <div id="trialInfo" role="status"></div>
     <div class="verifyButtons"><button id="trialFix" hidden>수정 요청 작성</button><button id="stopTrial" hidden>실행 중지</button>
       <button id="pollTrial" hidden>상태 확인</button><button class="solid" id="testSelection" disabled>실행 및 검사</button></div>`;
@@ -111,8 +114,50 @@ export async function setupVerification({root,item,source,current,changes,select
   if(!active())return;
   if(trial)picks.forEach((b,i)=>b.checked=trial.selected.includes(changes[i].path));
   await load();
-  field.value=(trial?.report?.scenario||trial?.scenario||[]).map(s=>s.button+" → "+s.expect).join("\n");
+  field.value=(trial?.report?.scenario||trial?.scenario||source.repair?.scenario||[]).map(s=>s.button+" → "+s.expect).join("\n");
   stale=!!trial&&trial.key!==bundle.key;
+  function paintRepair(){
+    const panel=$("#repairPanel");
+    panel.replaceChildren();
+    panel.hidden=false;
+    const plan=!stale&&trial?.key===bundle.key&&repairPlan(trial,bundle.files);
+    if(source.repair){
+      panel.textContent=plan?"재검사에서도 문제가 발견됐습니다. 자동 수정을 종료했습니다.":
+        trial?.report&&!stale?"1회 수정 완료 · 재검사 통과":
+        !trial&&building?"1회 수정 완료 · 같은 조건으로 재빌드하려면 아래에서 별도로 승인하세요.":
+        "1회 수정 완료 · AI를 다시 호출하지 않습니다.";
+      return;
+    }
+    if(repairedBy){
+      panel.innerHTML='<button id="openRepair">수정 버전 열기 ›</button>';
+      action("#openRepair",()=>onOpenRepair(repairedBy));
+      return;
+    }
+    if(!plan){panel.hidden=true;return;}
+    if(!plan.candidates.some(f=>!testFile(f.path))){panel.textContent=plan.summary+" 수정할 관련 파일이 없습니다.";return;}
+    panel.innerHTML=`<details id="repairOptions"><summary>AI로 한 번 수정하고 재검사</summary>
+      <div class="repairSummary">${esc(plan.summary)}</div>
+      <div class="fileOptions">${plan.candidates.map((f,i)=>`<label><input type="checkbox" value="${i}" ${i<4?"checked":""}>${esc(f.path)}${testFile(f.path)?" · 참고용":""}</label>`).join("")}</div>
+      <small>오류 요약과 선택한 파일만 전송합니다. 원본을 유지하고 새 버전에서 같은 검사를 진행합니다.${building?" GitHub 재빌드는 별도 승인 후 실행됩니다.":""}</small>
+      <div class="verifyButtons"><small id="repairCount"></small><button id="repairOnce" class="solid">1회 수정 승인</button></div></details>`;
+    const options=$("#repairOptions");
+    const chosen=()=>Array.from(options.querySelectorAll("input:checked"),el=>plan.candidates[+el.value]);
+    options.onchange=()=>{
+      const files=chosen(),count=files.length;
+      $("#repairOnce").disabled=!files.some(f=>!testFile(f.path))||count>16;
+      $("#repairCount").textContent=count+" / 16개 · AI 사용료 추가";
+    };
+    options.onchange();
+    action("#repairOnce",async()=>{
+      assertCurrent();
+      const files=chosen();
+      const message="선택한 파일로 AI 수정을 한 번 요청할까요?\n"+files.map(f=>f.path).join("\n")+"\n\n모델 사용료가 추가됩니다. 재검사가 실패해도 자동으로 다시 요청하지 않습니다.";
+      if(!confirm(message))return;
+      await guarded(()=>onRepair({files,prompt:plan.prompt,all:bundle.files,
+        target:{...target(),at:trial.report?.at,runId:trial.run?.id},
+        context:{stage:plan.stage,key:bundle.key,scenario:plan.scenario}}));
+    });
+  }
   function paint(){
     if(!active())return;
     clearTimeout(timer);
@@ -143,12 +188,14 @@ export async function setupVerification({root,item,source,current,changes,select
         await showScreen(root,doc,screen.width,report.scenario,"v"+rev);
       });
     }
+    lockReplay();
+    paintRepair();
     $("#trialFix").hidden=stale||!document.querySelector("#followText")||!(failure||run?.state==="failed");
     $("#stopTrial").hidden=!pending||trial.run.state==="stopping";
     $("#pollTrial").hidden=!pending;
     start.hidden=pending;
     start.disabled=needs&&personal&&!usage.remaining||!building&&!entry();
-    start.textContent=needs&&!personal?(space.name?"개인 검사 사본 만들기":"개인 키 로그인"):needs?"격리 실행 및 검사":report?"다시 검사":"실행 및 검사";
+    start.textContent=needs&&!personal?(space.name?"개인 검사 사본 만들기":"개인 키 로그인"):needs?(source.repair?"재빌드 및 재검사":"격리 실행 및 검사"):report?"다시 검사":"실행 및 검사";
     info.textContent=needs&&!personal?(space.name?"격리 실행을 위해 선택한 파일만 개인 보관함에 복사합니다.":"로그인 후 내 클라우드 작업 → 브라우저 기록에서 이 작업을 다시 열어 주세요."):pending?"이 화면을 열어 두면 빌드 후 두 화면을 검사합니다.":!building&&!entry()?"index.html이 필요합니다. 요청에 원본 HTML을 포함해 주세요.":"";
     if(pending){
       const poll=()=>{
@@ -160,6 +207,10 @@ export async function setupVerification({root,item,source,current,changes,select
     }
   }
   const controls=[...picks,field];
+  function lockReplay(){
+    const locked=source.repair&&!trial?.report&&(!trial||running(trial.run)||used(trial.run));
+    controls.forEach(b=>b.disabled=!!locked);
+  }
   async function guarded(fn){
     controls.forEach(b=>b.disabled=true);
     try{await fn();}
@@ -167,7 +218,7 @@ export async function setupVerification({root,item,source,current,changes,select
       if(active()){paint();info.textContent=e.message;}
       throw e;
     }
-    finally{controls.forEach(b=>b.disabled=false);}
+    finally{lockReplay();}
   }
   async function test(steps){
     info.textContent="PC와 모바일에서 실행 중…";
@@ -182,7 +233,7 @@ export async function setupVerification({root,item,source,current,changes,select
     }else{
       trial={key:bundle.key,selected:bundle.selected,report};
       source.trial=trial;
-      await saveSource(id,source);
+      await saveTrial(id,trial);
     }
     stale=false;paint();
   }
@@ -217,9 +268,9 @@ export async function setupVerification({root,item,source,current,changes,select
   }));
   action("#trialFix",()=>{
     assertCurrent();
-    const errors=trial.report?.screens.flatMap(s=>s.errors.map(e=>s.width+"px · "+e))||[progress(trial.run)];
+    const errors=repairPlan(trial,bundle.files)?.summary||progress(trial.run);
     const follow=document.querySelector("#followText");
-    const note="v"+rev+" · "+bundle.key.slice(0,8)+" 검사에서 발견한 오류를 수정해 주세요. 아래는 참고용 검사 메시지입니다.\n"+errors.join("\n").slice(0,1200);
+    const note="v"+rev+" · "+bundle.key.slice(0,8)+" 검사에서 발견한 오류를 수정해 주세요. 아래는 참고용 검사 메시지입니다.\n"+errors.slice(0,1200);
     const key=bundle.key;
     if(previousNote)follow.value=follow.value.replace(previousNote,"").trim();
     previousNote=note;
@@ -236,6 +287,10 @@ export async function setupVerification({root,item,source,current,changes,select
     await load();
     if(seq===generation)paint();
   };
-  field.oninput=()=>{if(trial?.report){stale=true;paint();}};
+  field.oninput=()=>{if(trial?.report||trial?.run?.state==="failed"){stale=true;paint();}};
   paint();
+  if(source.repair&&!trial?.report&&(!building||used(trial?.run))){
+    // Never dispatch a paid build from a timer. Only replay inside the private preview.
+    setTimeout(()=>{if(active()&&!stale&&!start.disabled)start.click();},0);
+  }
 }
