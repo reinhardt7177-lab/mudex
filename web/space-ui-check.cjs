@@ -363,6 +363,7 @@ async function main() {
     await page.click("#parentTask");await page.waitForSelector("#openRepair");
     assert.match(await page.innerText("#trialBody"),/108px/);
     await page.click('[data-page="tasks"]');await page.click("#changeScope");
+    await page.getByRole("button",{name:"브라우저 기록",exact:true}).waitFor();
     await require("./pull-flow.cjs")(page,finishNext);
     assert.deepEqual(errors,[]);
     console.log("Space UI private preview, cross-device history, deletion, logout, restore, isolated run cancellation and private build passed");
