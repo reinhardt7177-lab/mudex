@@ -17,6 +17,11 @@ export function setupContext(room, modal) {
     $("#context").replaceChildren(...items.map(item => {
       const button = document.createElement("button");
       button.textContent = item.name + " ×";
+      if (item.image) {
+        const img=document.createElement("img");
+        img.src=item.image; img.alt="";
+        button.prepend(img);
+      }
       button.title = item.text;
       button.setAttribute("aria-label", item.name + " 빼기");
       button.onclick = () => { items = items.filter(i => i !== item); draw(); };
@@ -94,6 +99,11 @@ export function setupContext(room, modal) {
     d.showModal();
   };
   return {
+    get images() { return items.filter(i=>i.image).map(i=>({name:i.name,url:i.image})); },
+    attachImage(name,image) {
+      items.push({name,image,text:"첨부 이미지 · "+name});
+      draw(); $("#input").focus();
+    },
     message: text => [text, ...items.map(i => i.text)].join("\n\n"),
     clear() { items = []; draw(); },
     get items() { return items; },

@@ -60,6 +60,7 @@ export function setupCloud({state,esc,context,saveProject,icon}) {
     document.body.classList.remove("drawer");
     await init();
     draft=context.message($("#input").value.trim());
+    if (context.images.length) draft=$("#input").value.trim();
     navigate(page);
     d.showModal();
   }
@@ -114,6 +115,7 @@ export function setupCloud({state,esc,context,saveProject,icon}) {
     const local=(job?.files||[]).filter(f=>validPath(f.file)&&f.size<120000).map(f=>({path:f.file,size:f.size}));
     body.innerHTML=`<h2>클라우드에서 작업하기</h2>
       <p>선택한 파일과 요청을 서버로 보냅니다. 탭을 닫아도 AI가 계속 작업합니다. 결과는 완료 후 24시간 동안 보관합니다.</p>
+      ${context.images.length?'<p>이미지는 일반 대화에서만 전송됩니다. 클라우드에는 선택한 텍스트 파일만 보냅니다.</p>':""}
       <label>작업 요청<textarea id="taskPrompt" rows="4" placeholder="구현할 기능이나 검토할 내용을 적어 주세요."></textarea></label>
       <div class="sourceRow"><label>소스<select id="source">${connected?`<option value="git">${esc(connected.meta.repo)} · ${esc(connected.meta.branch)}</option>`:""}${job?`<option value="local">${esc(job.id)}</option>`:""}<option value="none">빈 프로젝트</option></select></label>
       <div>모델<span id="remoteModel" class="fixedModel">${terraAvailable(state.st?.relay?.models)?MODEL_LABEL:"Terra 사용 불가"}</span></div></div>

@@ -123,7 +123,7 @@ async function listFiles(id) {
 
 // ---------- 에이전트 실행 ----------
 const running = new Map();
-async function startRun(id, text, imageModel) {
+async function startRun(id, text, imageModel, images) {
   const w = ws(id);
   const messages = await readJson(w, ".mudex/messages.json", []);
   const ac = new AbortController();
@@ -131,7 +131,7 @@ async function startRun(id, text, imageModel) {
   running.set(id, { ac, asks });
   // 내 채팅을 먼저 띄운다. 준비 단계에서 저장이 실패해도 '일하는 중'에 갇히지 않게 오류로 알린다
   try {
-    await emit(id, { type: "user", text });
+    await emit(id, { type: "user", text, images:images.map(i=>i.name) });
     await emit(id, { type: "status", running: true });
     await touchJob(id).catch(() => {});
   } catch (e) {
@@ -156,7 +156,7 @@ async function startRun(id, text, imageModel) {
   };
   const t0 = Date.now();
   try {
-    const res = await runAgent({ code: settings.code, relay: relay(), model: DEFAULT_MODEL, effort: DEFAULT_EFFORT, instruction: text, messages, ctx });
+    const res = await runAgent({ code: settings.code, relay: relay(), model: DEFAULT_MODEL, effort: DEFAULT_EFFORT, instruction: images.length ? [{type:"input_text",text}, ...images.map(i=>({type:"input_image", image_url:i.url,detail:"high"}))] : text, messages, ctx });
     await save(res.messages);
     await emit(id, { type: "done", verify, cost_usd: res.totalCost, seconds: Math.round((Date.now() - t0) / 1000) });
   } catch (e) {
@@ -261,7 +261,17 @@ const routes = [
     const out = files.filter((f) => f.file.startsWith("out/") && f.kind === "video").at(-1)?.file ?? null;
     return J({ id, dir: locals.has(id) ? "내 PC 폴더" : "브라우저 저장소", local: locals.has(id), running: running.has(id), files, events, output: out });
   }],
-  ["PUT", /^\/api\/jobs\/([^/]+)\/upload$/, async (u, init, [, id]) => { const name = (u.searchParams.get("name") ?? "file").split(/[\\/]/).pop(); await ws(id).write(name, init.body); await touchJob(id); return J({ ok: true, file: name }); }],
+  ["PUT", /^\/api\/jobs\/([^/]+)\/upload$/, async (u, init, [, id]) => {
+    const w=ws(id), original=(u.searchParams.get("name") ?? "file").split(/[\\/]/).pop();
+    let name=original;
+    if (u.searchParams.has("unique")) {
+      const stem=original.replace(/\.[^.]*$/,"");
+      let n=2;
+      while(await w.exists(name))name=stem+"-"+(n++)+original.slice(stem.length);
+    }
+    await w.write(name, init.body); await touchJob(id);
+    return J({ ok:true, file:name });
+  }],
   // 프로젝트 삭제: 브라우저 저장소는 통째로 지우고, 내 PC 폴더는 목록에서만 뺀다(PC의 파일은 건드리지 않는다)
   ["DELETE", /^\/api\/jobs\/([^/]+)$/, async (u, init, [, id]) => {
     if (running.has(id)) return J({ error: "작업 중에는 지울 수 없습니다. 먼저 ■ 단추로 멈춰 주세요." }, 409);
@@ -284,11 +294,11 @@ const routes = [
     await ws(id).remove(p); await touchJob(id); publish("*", { type: "jobs_changed" }); return J({ ok: true });
   }],
   ["POST", /^\/api\/jobs\/([^/]+)\/run$/, async (u, init, [, id]) => {
-    const { text, imageModel } = await body(init);
+    const { text, imageModel, images=[] } = await body(init);
     if (!text?.trim()) return J({ error: "지시가 비었습니다." }, 400);
     if (running.has(id)) return J({ error: "이 프로젝트는 이미 진행 중입니다." }, 409);
     if (!settings.code) return J({ error: "연수 코드로 먼저 들어와 주세요." }, 400);
-    startRun(id, text.trim(), imageModel); return J({ ok: true });
+    startRun(id, text.trim(), imageModel, images); return J({ ok: true });
   }],
   ["POST", /^\/api\/jobs\/([^/]+)\/answer$/, async (u, init, [, id]) => {
     const { ask_id, value } = await body(init);

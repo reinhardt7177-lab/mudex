@@ -117,3 +117,9 @@ body[data-studio] .home .mobileNav { left:auto }
 
 .fixedModel { color:var(--sub); font-size:12.5px; font-weight:500; white-space:nowrap; padding:6px 7px }
 .cloudPanel .sourceRow .fixedModel { display:block; margin:6px 0 14px; padding:12px 0; font-size:14px }
+
+#context img,.chatShot { width:56px; height:50px; border-radius:6px; object-fit:cover; background:white }
+.chatShot { width:110px; height:84px; display:block; margin-bottom:6px; cursor:zoom-in }
+#previewProblem[hidden]{display:none}
+#previewProblem { overflow-wrap:anywhere; max-height:160px; overflow:auto }
+#previewProblem button { margin:6px }

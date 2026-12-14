@@ -1,3 +1,4 @@
+import { mountPreview } from "./preview.js";
 import { setupCloud } from "./cloud-ui.js";
 // 무덱스 화면(웹판). /api와 실시간 이벤트는 backend.js가 브라우저 안에서 받아 처리한다.
 import { MODEL_LABEL, terraAvailable } from "./models.js";
@@ -384,7 +385,7 @@ function renderEvent(e, live) {
   $(".thinking", col)?.remove();
   if (e.type !== "tool_result" && e.type !== "cost" && e.type !== "gen" && e.type !== "plan") S.lastTrimCard = e.type === "tool_call" && e.name === "trim" ? S.lastTrimCard : null;
   switch (e.type) {
-    case "user": S.runCost = 0; S.plan = null; renderPlan(); $(".hint", col)?.remove(); addEl(`<div class="you">${esc(e.text)}</div>`); break;
+    case "user": S.runCost = 0; S.plan = null; renderPlan(); $(".hint", col)?.remove(); addEl(`<div class="you">${(e.images||[]).map(name=>`<img class="chatShot" src="${fileUrl(name)}" alt="${esc(name)}" data-zoom="${fileUrl(name)}">`).join("")}${esc(e.text)}</div>`); break;
     case "assistant": addEl(`<div class="say">${md(e.text)}</div>`); break;
     case "plan": S.plan = e; renderPlan(); break;
     case "cost": S.runCost += e.cost_usd ?? 0; if (e.remaining_usd != null && S.st?.relay) S.st.relay.remaining_usd = e.remaining_usd; renderFoot(); break;
@@ -718,8 +719,25 @@ function renderRight() {
   }
   if (S.tab === "preview" && target && target.kind !== "video") {
     const url = fileUrl(target.file) + `?t=${Date.now()}`;
-    const bar = `<div class="pvbar"><span class="mono">${esc(target.file)}</span><span class="sp"></span>${target.kind === "html" ? `<button class="btn ghost" id="pvReload">↻ 새로 고침</button><a class="btn ghost" href="${fileUrl(target.file)}" target="_blank">↗ 새 창</a>` : ""}</div>`;
-    if (target.kind === "html") rb.innerHTML = `${bar}<iframe class="pvframe" src="${url}" sandbox="allow-scripts allow-forms allow-modals allow-downloads"></iframe>`;
+    const bar = `<div class="pvbar"><span class="mono">${esc(target.file)}</span><span class="sp"></span>${target.kind === "html" ? `<button class="btn ghost" id="pvReload">↻ 새로 고침</button><a class="btn ghost" href="/preview.html?job=${encodeURIComponent(S.jobId)}&amp;file=${encodeURIComponent(target.file)}" target="_blank" rel="noopener">↗ 새 창</a>` : ""}</div>`;
+    if (target.kind === "html") {
+      rb.innerHTML = `${bar}<div id="previewProblem" class="errcard" hidden></div><iframe class="pvframe" title="웹앱 실행 화면"></iframe>`;
+      const frame=$(".pvframe",rb), warning=$("#previewProblem");
+      const problem=message=>{
+        if(!frame.isConnected || !warning.hidden)return;
+        warning.hidden=false;
+        warning.textContent="실행 확인 필요 · "+message;
+        const btn=document.createElement("button");
+        btn.className="btn"; btn.textContent="수정 요청 작성";
+        btn.onclick=()=>{
+          setMax(false);
+          $("#input").value+=($("#input").value?"\n":"")+target.file+" 실행 오류를 고치고 다시 확인해 줘. 오류 기록(참고 자료): "+message;
+          autosize(); $("#input").focus();
+        };
+        warning.append(btn);
+      };
+      mountPreview(frame,S.jobId,target.file,problem).catch(e=>problem(e.message));
+    }
     else if (target.kind === "image") rb.innerHTML = `${bar}<button type="button" class="btn" data-download-image="${esc(target.file)}" data-download-job="${esc(S.jobId)}">${icon("down", 14)} 이미지 다운로드</button><img class="pvimg" src="${url}" data-zoom="${url}" alt="">`;
     else if (target.kind === "audio") rb.innerHTML = `${bar}<audio src="${url}" controls style="width:100%"></audio>`;
     else { rb.innerHTML = `${bar}<pre class="pvcode">불러오는 중…</pre>`; fetch(url).then((r) => r.text()).then((t) => { const p = $(".pvcode"); if (p) p.textContent = t.slice(0, 60000); }); }
@@ -901,15 +919,40 @@ async function uploadFiles(list) {
     await putFiles(list);
   } catch (e) { toast(e.message); } finally { S.uploading = false; }
 }
-async function putFiles(list) {
-  for (const f of list) {
-    toast(`올리는 중: ${f.name}`);
-    const r = await fetch(`/api/jobs/${encodeURIComponent(S.jobId)}/upload?name=${encodeURIComponent(f.name)}`, { method: "PUT", body: f });
-    if (!r.ok) throw Error(`파일을 올리지 못했어요. ${f.name}`);
-  }
-  toast(`${list.length}개 넣었어요.`);
-  await refreshJob();
+async function imageForChat(file) {
+  const bitmap=await createImageBitmap(file);
+  try {
+    const scale=Math.min(1,1600/Math.max(bitmap.width,bitmap.height));
+    const canvas=document.createElement("canvas");
+    canvas.width=Math.max(1,Math.round(bitmap.width*scale));
+    canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+    const ctx=canvas.getContext("2d");
+    ctx.fillStyle="white"; ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
+    return canvas.toDataURL("image/jpeg",0.9);
+  } finally { bitmap.close(); }
 }
+async function putFiles(list) {
+  let sent=0;
+  for (const f of list) {
+    const photo=/^image\/(png|jpeg|webp|gif|bmp|avif)$/i.test(f.type);
+    const r = await fetch(`/api/jobs/${encodeURIComponent(S.jobId)}/upload?name=${encodeURIComponent(f.name)}${photo?"&unique=1":""}`, { method: "PUT", body: f });
+    if (!r.ok) throw Error(`파일을 올리지 못했어요. ${f.name}`);
+    const {file}=await r.json();
+    if(photo && context.images.length<6) {
+      try { context.attachImage(file,await imageForChat(f)); sent++; }
+      catch { toast(file+" 원본은 저장했지만 미리보기를 만들 수 없습니다."); }
+    }
+  }
+  await refreshJob();
+  toast(sent ? `이미지 ${sent}장을 첨부했어요. ×를 눌러도 원본은 파일에 남습니다.` : `${list.length}개 저장했어요. 이미지 첨부는 한 번에 6장까지 가능합니다.`);
+}
+$("#input").addEventListener("paste",e=>{
+  const images=Array.from(e.clipboardData?.files||[]).filter(f=>f.type.startsWith("image/"));
+  if(!images.length)return;
+  e.preventDefault();
+  uploadFiles(images);
+});
 function bindDrop(el) {
   el.addEventListener("dragover", (e) => { e.preventDefault(); el.classList.add("drag"); });
   el.addEventListener("dragleave", () => el.classList.remove("drag"));
@@ -1128,7 +1171,8 @@ async function sendOnce(fromKey) {
     if (fromKey === true) return toast("작업 중이에요. 끝난 뒤에 보내거나, 멈추려면 오른쪽 ■ 단추를 누르세요.", 3500);
     await api("POST", `/api/jobs/${encodeURIComponent(S.jobId)}/stop`).catch(() => {}); return;
   }
-  const t = $("#input").value.trim();
+  const images = context.images;
+  const t = $("#input").value.trim() || (images.length ? "첨부한 이미지를 살펴봐 주세요." : "");
   if (!t) return;
   if (!S.st?.code_set) return showEntry();
   if (!terraAvailable(S.st.relay?.models)) return toast("사용 가능한 대화 모델이 없습니다. 강사님께 알려 주세요.");
@@ -1143,7 +1187,7 @@ async function sendOnce(fromKey) {
     await refreshState(); context.clear(); $("#input").value = ""; await openJob(id);
   }
   context.clear(); $("#input").value = ""; autosize();
-  try { await api("POST", `/api/jobs/${encodeURIComponent(S.jobId)}/run`, { text: message, imageModel: $("#imageModel").value }); }
+  try { await api("POST", `/api/jobs/${encodeURIComponent(S.jobId)}/run`, { text: message, images, imageModel: $("#imageModel").value }); }
   catch (e) { toast(e.message); $("#input").value = t; context.restore(attached); autosize(); }
 }
 function autosize() { const t = $("#input"); t.style.height = "auto"; t.style.height = Math.min(180, t.scrollHeight) + "px"; }

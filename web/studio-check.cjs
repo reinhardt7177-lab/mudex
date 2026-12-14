@@ -90,10 +90,24 @@ async function main() {
     await page.click("#skills");
     await page.click("dialog [data-skill]");
     await page.fill("#input","웹 만들어줘");
+    await page.evaluate(async()=>{
+      const c=document.createElement("canvas");
+      c.width=c.height=64;
+      c.getContext("2d").fillRect(0,0,32,32);
+      const png=await new Promise(resolve=>c.toBlob(resolve));
+      const clip=new DataTransfer();
+      clip.items.add(new File([png],"image.png",{type:"image/png"}));
+      document.querySelector("#input").dispatchEvent(new ClipboardEvent("paste",{clipboardData:clip,bubbles:true,cancelable:true}));
+    });
+    await page.waitForSelector("#context img",{timeout:4000});
+    assert.equal(await page.inputValue("#input"),"웹 만들어줘");
+    await shot("mudex-paste");
     await page.click("#send");
     await page.waitForSelector(".job.on");
     await page.getByText("완료",{exact:true}).first().waitFor();
     assert.equal(calls[0].reasoning.effort,"high");
+    assert(calls[0].input.at(-1).content.some(c=>c.type==="input_image" && c.image_url.startsWith("data:image/")));
+    assert.equal(await page.locator("#context img").count(),0);
     assert.equal(calls[0].model,"gpt-6.1-terra");
     assert.match(JSON.stringify(calls[0].input),/example.org.*|https:/);
     assert.match(JSON.stringify(calls[0].input),/적용 스킬/);
@@ -123,8 +137,8 @@ async function main() {
     await page.click("#showSide");
     await page.click('[data-room="code"]');
     await page.waitForSelector(".job.on",{state:"attached"});
-    assert.equal(await page.locator(".job.on .nm").textContent(),"웹 만들어줘");
-    await page.getByRole("heading",{name:"웹 만들어줘"}).waitFor();
+    assert.equal(await page.locator(".job.on .nm").textContent(),"image.png");
+    await page.getByRole("heading",{name:"image.png"}).waitFor();
     await page.click("#showSide");
     await page.click(".jmore");
     await page.click('[data-a="move"]');
@@ -133,8 +147,12 @@ async function main() {
     await page.setViewportSize({width:1366,height:768});
     await page.click('[data-room="code"]');
     await page.waitForSelector(".start");
-    await page.setInputFiles("#filePick",{name:"index.html",mimeType:"text/html",buffer:Buffer.from("<h1>Hello</h1>")});
+    await page.setInputFiles("#filePick",[
+      {name:"index.html",mimeType:"text/html",buffer:Buffer.from('<h1>Hello</h1><script src="game.js"></script>')},
+      {name:"game.js",mimeType:"text/javascript",buffer:Buffer.from('localStorage.setItem("score","1");document.body.append(document.createElement("canvas"))')}
+    ]);
     await page.waitForSelector(".pvframe");
+    await page.frameLocator(".pvframe").locator("canvas").waitFor({timeout:3500});
     const report=await page.evaluate(async()=>{
       const {CORE_TOOLS}=await import("/tools.js");
       return CORE_TOOLS.find(t=>t.name==="check_page").run({path:"index.html"},{job:document.querySelector(".job.on").dataset.id});
@@ -150,7 +168,7 @@ async function main() {
     await page.waitForSelector("#model");
     if (process.argv[4]) {
       await page.click('[data-room="video"]');
-      await page.getByRole("heading",{name:"웹 만들어줘"}).waitFor();
+      await page.getByRole("heading",{name:"image.png"}).waitFor();
       await page.setInputFiles("#filePick",process.argv[4]);
       await page.waitForSelector("#pv");
       await page.click('[data-tab="review"]');
