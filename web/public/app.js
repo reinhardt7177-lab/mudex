@@ -1,6 +1,7 @@
+import {showAudit} from "./audit.js";
 import {validPath} from "./paths.js";
 import {diffView, totalCost} from "./versions.js";
-import {projectHistory, reviseProject} from "./backend.js";
+import {activeRuns,projectHistory, reviseProject} from "./backend.js";
 import { mountPreview, phaserIterationFix } from "./preview.js";
 import { setupCloud } from "./cloud-ui.js";
 // 무덱스 화면(웹판). /api와 실시간 이벤트는 backend.js가 브라우저 안에서 받아 처리한다.
@@ -70,7 +71,7 @@ const S = { st: null, jobId: new URLSearchParams(location.search).get("job") ?? 
 // ---------- 왼쪽 ----------
 // 프로젝트 줄의 ⋯ 메뉴: 대화 지우기(파일은 남김) · 프로젝트 삭제
 let room = S.jobId ? roomFor(S.jobId) : localStorage.getItem("mudex.room") === "video" ? "video" : "code";
-const context = setupContext(() => room, modal);
+const context = setupContext(() => room, modal,()=>S.job,fileBlob);
 const drafts = new Map();
 const prompts = {
   code: [
@@ -96,6 +97,7 @@ function paintRoom() {
   $("#input").placeholder = video ? "만들 영상이나 편집할 내용을 설명하세요" : "만들 앱이나 수정할 내용을 설명하세요";
   $("#filePick").accept = video ? "video/*,audio/*,image/*,.srt,.vtt,.txt" : "";
   $('[data-tab="term"]').hidden = video;
+  $('[data-tab="audit"]').hidden = video;
   $('[data-tab="changes"]').hidden = video;
   $("#videoModel").parentElement.hidden = !video;
   $('[data-tab="review"]').hidden = !video;
@@ -111,7 +113,7 @@ function changeDraft(key) {
 }
 async function switchRoom(next, target) {
   document.body.classList.remove("drawer");
-  if (S.running || S.sending || S.uploading) return toast("진행 중인 작업이 끝난 뒤 전환해 주세요.");
+  if (S.sending || S.uploading) return toast("전송이 끝난 뒤 전환해 주세요.");
   const url = new URL(location.href);
   if (url.searchParams.has("job")) {
     url.searchParams.delete("job");
@@ -122,6 +124,7 @@ async function switchRoom(next, target) {
   clearTimeout(S.fcT);
   S.openSeq = (S.openSeq || 0) + 1;
   S.job = S.jobId = S.plan = null;
+  S.running=false;renderSend();
   S.runCost = 0;
   localStorage.removeItem("mudex.job");
   room = next;
@@ -142,13 +145,13 @@ for (const [id, symbol] of Object.entries({homeBtn:"home",openCloud:"cloud",open
   $("#"+id).insertAdjacentHTML("afterbegin",icon(symbol,16));
 }
 setupCloud({state:S,esc,context,icon,async applyProject(id,changes) {
-  if(S.sending||S.running||S.uploading)throw Error("현재 작업 종료 후 적용하세요.");
+  if(S.sending||S.uploading)throw Error("전송이 끝난 뒤 적용하세요.");
   await reviseProject(id,{changes});
   await refreshState();
   await switchRoom(roomFor(id),id);
   toast("선택한 변경을 적용했습니다.");
 },async saveProject(title,files,sourceId) {
-  if (S.sending || S.running || S.uploading) throw Error("현재 작업이 끝난 뒤 저장하세요.");
+  if (S.sending || S.uploading) throw Error("전송이 끝난 뒤 저장하세요.");
   const { Workspace,listProjects } = await import("./opfs.js");
   const extras=[];
   if(sourceId && (await listProjects()).includes(sourceId)){
@@ -198,7 +201,7 @@ function jobMenu(btn, j) {
     close();
     const id = encodeURIComponent(j.id);
     try {
-      if (S.running || S.sending || S.uploading) return toast("진행 중인 작업이 끝난 뒤 변경해 주세요.");
+      if (activeRuns().some(r=>r.id===j.id)||S.sending||S.uploading)return toast("해당 프로젝트의 작업이 끝난 뒤 변경해 주세요.");
       if (a === "move") {
         const next = room === "code" ? "video" : "code";
         assignRoom(j.id, next);
@@ -225,6 +228,16 @@ function jobMenu(btn, j) {
 $("#jobSearch").oninput = renderSide;
 function renderSide() {
   const st = S.st;
+  const active=activeRuns();
+  const badges=new Map(active.map(r=>[r.id,r.waiting?"응답 필요":"실행 중"]));
+  for(const b of document.querySelectorAll("[data-room]")){
+    const pending=active.filter(r=>roomFor(r.id)===b.dataset.room);
+    b.querySelector("sup")?.remove();
+    if(pending.length){
+      const tag=document.createElement("sup");tag.textContent=pending.some(r=>r.waiting)?"!":pending.length;
+      tag.title="진행 중 "+pending.length+"개";b.append(tag);
+    }
+  }
   const query = $("#jobSearch").value.trim().toLowerCase();
   const jobs = (st?.jobs ?? []).filter(j => roomFor(j.id) === room && j.name.toLowerCase().includes(query));
   const today = new Date().toDateString();
@@ -234,12 +247,12 @@ function renderSide() {
     <div><div class="group-t">${k}</div>${v.map((j) => `
       <div class="job ${j.id === S.jobId ? "on" : ""}" data-id="${esc(j.id)}">
         ${j.thumb ? `<img src="/thumb/${encodeURIComponent(j.id)}/${enc(j.thumb)}" alt="">` : `<span class="ph">${icon("folder")}</span>`}
-        <span class="nm">${esc(j.name)}</span>${j.local ? `<span class="tagpc" title="${j.needs_permission ? "다시 허용이 필요한 PC 폴더" : "내 PC 폴더"}">${j.needs_permission ? "허용 필요" : "PC"}</span>` : ""}${j.id === S.jobId && S.running ? `<span class="dot"></span>` : ""}
+        <span class="nm">${esc(j.name)}</span>${j.local ? `<span class="tagpc" title="${j.needs_permission ? "다시 허용이 필요한 PC 폴더" : "내 PC 폴더"}">${j.needs_permission ? "허용 필요" : "PC"}</span>` : ""}${badges.has(j.id) ? `<span class="runBadge">${badges.get(j.id)}</span>` : ""}
         <button class="jmore" data-more title="작업실 이동·대화 지우기·삭제" aria-label="${esc(j.name)} 더 보기" aria-haspopup="menu">⋯</button>
       </div>`).join("")}</div>`).join("") || `<div class="muted" style="padding:0 10px">${query ? "검색 결과가 없어요." : "아직 작업이 없어요."}</div>`;
   for (const el of document.querySelectorAll(".job")) el.onclick = (e) => {
     if (e.target.closest("[data-more]")) return jobMenu(e.target.closest("[data-more]"), jobs.find((j) => j.id === el.dataset.id));
-    if (!S.sending && !S.uploading && !S.running) openJob(el.dataset.id);
+    if (!S.sending && !S.uploading) openJob(el.dataset.id);
   };
 
   const hf = st?.hf ?? {};
@@ -289,7 +302,7 @@ function modal({ title, text, placeholder, value = "", ok = "확인", onOk }) {
 }
 
 function newJob() {
-  if (S.sending || S.running || S.uploading) return;
+  if (S.sending || S.uploading) return;
   modal({
     title: "새 프로젝트", text: "프로젝트 이름을 정해 주세요. 프로젝트마다 폴더가 하나씩 생기고, 무덱스는 그 폴더 안에서만 일합니다.", placeholder: room === "video" ? "예) 학교 소개 영상" : "예) 우리 반 퀴즈", ok: "만들기",
     onOk: async (v) => { const { id } = await api("POST", "/api/jobs", { name: v, room }); await refreshState(); openJob(id); },
@@ -407,7 +420,8 @@ function renderEvent(e, live) {
     case "user": S.runCost = 0; S.plan = null; renderPlan(); $(".hint", col)?.remove(); addEl(`<div class="you">${(e.images||[]).map(name=>`<img class="chatShot" src="${fileUrl(name)}" alt="${esc(name)}" data-zoom="${fileUrl(name)}">`).join("")}${esc(e.text)}</div>`); break;
     case "assistant": addEl(`<div class="say">${md(e.text)}</div>`); break;
     case "plan": S.plan = e; renderPlan(); break;
-    case "verification": addEl(`<div class="audit"><b>${esc(e.text)}</b>${(e.issues??[]).slice(0,3).map(i=>`<div>${esc(i)}</div>`).join("")}</div>`); break;
+    case "screen_test": if(live&&S.tab==="audit")renderRight(); break;
+    case "verification": addEl(`<div class="audit"><b>${esc(e.text)}</b><button class="btn ghost" data-open-audit>검사 보기</button>${(e.issues??[]).slice(0,3).map(i=>`<div>${esc(i)}</div>`).join("")}</div>`); break;
     case "cost": S.runCost += Number(e.cost_usd) || 0; if (e.remaining_usd != null && S.st?.relay) S.st.relay.remaining_usd = e.remaining_usd; renderFoot(); break;
     case "tool_call": renderToolCall(e); break;
     case "tool_result": renderToolResult(e); updGroup(S.cards.get(e.id)?.card?.closest(".tgroup")); break;
@@ -415,9 +429,9 @@ function renderEvent(e, live) {
     case "answer": markAnswered(e); break;
     case "gen": updateGen(e); break;
     case "term": S.term.push(e); if (S.tab === "term") renderRight(); break;
-    case "file_changed": S.previewFile = room === "code" && /\.(css|js|mjs)$/i.test(e.path) ? null : e.path; if (live) { clearTimeout(S.fcT); S.fcT = setTimeout(() => refreshJob().then(() => { if (S.tab !== "term") setTab("preview"); }), 400); } break;
+    case "file_changed": S.previewFile = room === "code" && /\.(css|js|mjs)$/i.test(e.path) ? null : e.path; if (live) { const id=S.jobId;clearTimeout(S.fcT); S.fcT = setTimeout(() => refreshJob().then(() => { if (S.jobId===id && !["term","audit"].includes(S.tab)) setTab("preview"); }), 400); } break;
     case "sheet": S.sheet = e; renderSheet(e); if (live) setTab("review"); break;
-    case "done": S.verify = e.verify; renderDone(e); if (live) { refreshJob().then(() => setTab("preview")); } break;
+    case "done": S.verify = e.verify; renderDone(e); if (live) { const id=S.jobId;refreshJob().then(()=>{if(S.jobId===id && S.tab!=="audit")setTab("preview");}); } break;
     case "error": addEl(/^멈췄습니다/.test(e.message) ? `<div class="say muted">멈췄어요. 만든 파일은 그대로 있어요. 이어서 하려면 아래에 적어 주세요.</div>` : `<div class="errcard">${esc(e.message)}</div>`); break;
     case "status": S.running = e.running; if (!e.running) closeAsks(); renderTop(); renderSend(); renderSide(); break;
   }
@@ -718,6 +732,7 @@ function renderSend() {
 }
 
 // ---------- 오른쪽 ----------
+$("#feed").addEventListener("click",e=>{if(e.target.closest("[data-open-audit]")){setTab("audit");if(window.innerWidth<850)$("#showPanel").click();}});
 function setTab(t) { S.tab = t; document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x.dataset.tab === t)); renderRight(); }
 
 function lastArgs(name) {
@@ -732,6 +747,7 @@ function renderRight() {
   const files = S.job.files ?? [];
   const pick = S.previewFile && files.find((f) => f.file === S.previewFile);
   const page = files.find(f => f.file === "index.html") ?? files.find(f => f.kind === "html");
+  if(S.tab==="audit")return showAudit(rb,S.job,pick?.kind==="html"?pick:page,esc);
   const clip = files.find(f => f.file === S.job.output) ?? files.find(f => f.kind === "video");
   const target = pick ?? (room === "code" ? page ?? clip : clip ?? page) ?? files.find(f => ["image", "audio"].includes(f.kind));
   if (S.tab === "preview" && !target) {
@@ -1195,7 +1211,7 @@ async function openJob(id) {
   localStorage.setItem("mudex.last." + room, id);
   $("#jobSearch").value = "";
   S.jobId = id; localStorage.setItem("mudex.job", id);
-  S.job = null;
+  S.job = null; S.running=false;renderSend();
   paintRoom(); renderSide(); renderTop();
   $("#feed").replaceChildren();
   $("#rbody").replaceChildren();
@@ -1220,7 +1236,7 @@ async function openJob(id) {
   scrollFeed();
   S.es?.close();
   S.es = new EventSource(`/api/jobs/${encodeURIComponent(id)}/events`);
-  S.es.onmessage = (m) => { const e = JSON.parse(m.data); S.job.events.push(e); renderEvent(e, true); };
+  S.es.onmessage = (m) => { if(S.job?.id!==id||seq!==S.openSeq)return; const e = JSON.parse(m.data); S.job.events.push(e); renderEvent(e, true); };
 }
 
 // 한글 입력기에서 Enter가 두 번 들어와도 한 번만 보낸다
@@ -1273,7 +1289,7 @@ function renderNeedPermission(id) {
   renderSide(); renderRight();
 }
 async function openFolder() {
-  if (S.sending || S.running || S.uploading) return;
+  if (S.sending || S.uploading) return;
   try { const id = await openLocalFolder(room); await refreshState(); await openJob(id); toast("PC 폴더를 프로젝트로 열었어요. 만든 파일이 이 폴더에 바로 생깁니다.", 4500); }
   catch (e) { if (e.name !== "AbortError") toast(e.message); }
 }
@@ -1365,7 +1381,7 @@ document.querySelectorAll(".tab").forEach(t => {
 });
 
 // 웹판은 이 창이 곧 작업 엔진이라, 작업 중에 새로 고치거나 닫으면 작업이 끊긴다. 브라우저 확인 창으로 한 번 묻는다
-window.addEventListener("beforeunload", (e) => { if (S.running) { e.preventDefault(); e.returnValue = ""; } });
+window.addEventListener("beforeunload", (e) => { if (activeRuns().length) { e.preventDefault(); e.returnValue = ""; } });
 
 // 그림이 서비스 워커로 안 열리면(내 PC 폴더 등) 화면이 파일을 직접 읽어 다시 붙인다
 document.addEventListener("error", async (e) => {
@@ -1437,7 +1453,8 @@ ges.onmessage = (m) => {
     if (e.ok === true) toast("연결됐어요! '도구 보기'를 눌러 보세요.", 4000);
     if (e.ok === false) toast(`연결하지 못했어요: ${e.error}`, 6000);
   }
-  if (e.type === "jobs_changed") { refreshState(); if (S.jobId) refreshJob(); }
+  if (e.type==="activity")renderSide();
+  if (e.type === "jobs_changed") { refreshState(); if (S.jobId && !e.id) refreshJob(); }
 };
 
 // 작업 화면은 상태 조회(중계 서버·힉스필드)를 기다리지 않고 먼저 띄운다

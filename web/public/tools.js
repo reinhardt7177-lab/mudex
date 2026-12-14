@@ -122,9 +122,14 @@ export const CORE_TOOLS = [
   },
   {
     name: "check_page",
-    description: "프로젝트의 웹페이지를 숨은 창에서 실제로 열어 보고 자바스크립트 오류, 못 불러온 그림·파일, 제목, 글 양, 버튼 수를 알려 준다. 웹페이지를 만들거나 고친 뒤 꼭 한 번 확인한다.",
-    parameters: { type: "object", properties: { path: { type: "string", description: "예: index.html" } }, required: ["path"], additionalProperties: false },
-    async run(a, ctx) { return checkPage(ctx.job, a.path); },
+    description: "PC와 모바일에서 초기 실행, 가로 넘침, 보이는 버튼 이름을 확인한다. steps에 순서대로 정확한 버튼 이름과 클릭 후 새로 보일 문구를 넣으면 로컬 전용 화면에서 검사한다. 링크나 양식은 지원하지 않는다.",
+    parameters:{type:"object",properties:{path:{type:"string"},steps:{type:"array",maxItems:6,items:{type:"object",properties:{button:{type:"string"},expect:{type:"string"}},required:["button","expect"],additionalProperties:false}}},required:["path"],additionalProperties:false},
+    async run(a,ctx){
+      const report=await checkPage(ctx.job,a.path,1.6,a.steps);
+      if(ctx.session && a.steps?.length)ctx.session.lastTest=report;
+      await ctx.emit?.({type:"screen_test",report});
+      return report;
+    },
   },
   {
     name: "download_file",

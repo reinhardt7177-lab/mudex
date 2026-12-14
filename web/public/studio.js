@@ -1,3 +1,4 @@
+import {guidePicker} from "./guidance.js";
 const builtins = {
   code: [
     ["웹앱 제작", "사용 흐름을 먼저 정리하고 반응형 웹앱을 만든 뒤 check_page로 실행 결과와 오류를 확인해 주세요."],
@@ -10,7 +11,7 @@ const builtins = {
     ["음량 검수", "최종 영상 음량과 피크를 측정하고 문제가 있으면 원본을 보존해 보정본을 만들고 다시 측정해 주세요."],
   ],
 };
-export function setupContext(room, modal) {
+export function setupContext(room, modal,project,blob) {
   const $ = s => document.querySelector(s);
   let items = [];
   function draw() {
@@ -96,6 +97,14 @@ export function setupContext(room, modal) {
       name.value = file.value = body.value = error.textContent = "";
     };
     render();
+    const job=project();
+    if(job){
+      const root=document.createElement("div");
+      list.after(root);
+      guidePicker(root,job.files.map(f=>({path:f.file,size:f.size})),async f=>(await blob(job.id,f.path)).text(),(path,text)=>{
+        d.close();if(project()?.id===job.id)add(path,text);
+      });
+    }
     d.showModal();
   };
   return {

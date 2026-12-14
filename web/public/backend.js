@@ -69,12 +69,13 @@ async function emit(id, ev) {
   evCache.get(id).push(e);
   // 화면에는 먼저 보이고, 저장은 그다음(저장이 실패해도 화면은 멈추지 않게)
   publish(id, e);
+  if(["status","ask","answer"].includes(e.type))publish("*",{type:"activity",id});
   // 끝·오류·상태는 바로 쓰고, 나머지는 잠깐 모아서 쓴다
   clearTimeout(flushT.get(id));
   const flush = () => ws(id).write(".mudex/events.jsonl", evCache.get(id).map((x) => JSON.stringify(x)).join("\n") + "\n");
   if (["status", "done", "error", "ask", "answer"].includes(ev.type)) await flush();
   else flushT.set(id, setTimeout(() => flush().catch(() => {}), 300));
-  if (["tool_result", "done", "error"].includes(ev.type)) publish("*", { type: "jobs_changed" });
+  if (["tool_result", "done", "error"].includes(ev.type)) publish("*", { type: "jobs_changed", id });
 }
 
 // 영상·음악 길이와 크기, 영상 썸네일은 브라우저가 직접 잰다(.mudex/probe.json에 저장)
@@ -107,7 +108,7 @@ async function listFiles(id) {
   for (const f of await w.list("", { skip: [".mudex", "node_modules", ".git", "tmp", "review"] })) {
     if (f.dir) continue;
     const kind = kindOf(f.path);
-    const item = { file: f.path, kind, size: f.size };
+    const item = { file: f.path, kind, size: f.size, lastModified:f.lastModified };
     if (kind === "video" || kind === "audio") {
       const key = `${f.path}|${f.lastModified}|${f.size}`;
       if (!cache[key]) {
@@ -125,12 +126,14 @@ async function listFiles(id) {
 
 // ---------- 에이전트 실행 ----------
 const running = new Map();
+export const activeRuns=()=>Array.from(running,([id,r])=>({id,waiting:r.asks.size>0}));
 async function startRun(id, text, imageModel, images, autoFix) {
   const w = ws(id);
-  const messages = await readJson(w, ".mudex/messages.json", []);
   const ac = new AbortController();
   const asks = new Map();
   running.set(id, { ac, asks });
+  const code=settings.code;
+  const messages = await readJson(w, ".mudex/messages.json", []);
   // 내 채팅을 먼저 띄운다. 준비 단계에서 저장이 실패해도 '일하는 중'에 갇히지 않게 오류로 알린다
   try {
     await emit(id, { type: "user", text, images:images.map(i=>i.name) });
@@ -158,10 +161,10 @@ async function startRun(id, text, imageModel, images, autoFix) {
   };
   const t0 = Date.now();
   try {
-    const res = await runAgent({ code: settings.code, relay: relay(), model: DEFAULT_MODEL, effort: DEFAULT_EFFORT, instruction: images.length ? [{type:"input_text",text}, ...images.map(i=>({type:"input_image", image_url:i.url,detail:"high"}))] : text, messages, ctx });
+    const res = await runAgent({ code, relay: relay(), model: DEFAULT_MODEL, effort: DEFAULT_EFFORT, instruction: images.length ? [{type:"input_text",text}, ...images.map(i=>({type:"input_image", image_url:i.url,detail:"high"}))] : text, messages, ctx });
     if(ctx.ws.touched?.size) {
       try {
-        const fixed=await verifyChanges(ctx,body=>relayPost(relay(),"/v1/responses",settings.code,body,ac.signal),autoFix);
+        const fixed=await verifyChanges(ctx,body=>relayPost(relay(),"/v1/responses",code,body,ac.signal),autoFix);
         if(fixed)res.messages.push({role:"user",content:"[무덱스 자동 수정] 다음 파일이 변경되었습니다. 작업 전에 다시 읽으세요. "+fixed.join(", ")});
       } catch(e) {
         if(ac.signal.aborted) throw Error("멈췄습니다.");

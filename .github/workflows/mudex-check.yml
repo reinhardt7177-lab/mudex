@@ -37,6 +37,7 @@ jobs:
           chrome="$(command -v google-chrome)"
           ffmpeg -loglevel error -f lavfi -i color=c=blue:s=160x90:d=1 "$RUNNER_TEMP/sample.mp4"
           node web/studio-check.cjs "$pw" "$chrome" "$RUNNER_TEMP/sample.mp4"
+          node web/phase2-check.cjs "$pw" "$chrome"
           node web/image-generation-check.cjs "$pw" "$chrome"
           node web/image-download-check.cjs "$pw" "$chrome"
           node web/video-download-check.cjs "$pw" "$chrome" "$RUNNER_TEMP/sample.mp4"

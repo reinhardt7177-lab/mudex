@@ -149,3 +149,34 @@ body[data-studio=video] .checkFix { display:none }
 .follow { padding:16px 0; border-top:1px solid var(--line); margin-top:16px }
 .follow summary { color:var(--mint); cursor:pointer; margin-bottom:12px }
 .remoteJob small:empty {display:none}
+
+.testPanel {overflow:auto; padding:20px 18px; font-size:13px; line-height:1.6; overflow-wrap:anywhere; width:100%; min-height:0}
+.testPanel header {display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:6px}
+.testPanel h3 {margin:0; font-size:16px}
+.testPanel h4 {margin:22px 0 8px}
+.testPanel p,.testPanel header span {color:var(--sub);margin:7px 0 14px}
+.testPanel small {color:var(--muted); font-weight:400;font-size:12px}
+.testPanel textarea {box-sizing:border-box;width:100%;border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:10px;color:inherit;font:inherit;margin-top:6px;resize:vertical}
+.screenResult {border-top:1px solid var(--line);padding:15px 0}
+.screenResult strong {font-size:12px;color:var(--mint)}
+.screenResult[data-ok=false] strong,.testPanel .issue {color:var(--err-ink)}
+.screenResult>small {display:block;margin-top:8px}
+.audit [data-open-audit] {margin-left:8px;font-size:12px}
+.tabs {overflow-x:auto;scrollbar-width:none}
+.tabs .tab {flex-shrink:0}
+@media(max-width:550px){.tabs .tab{padding-inline:6px}.tabs{padding-inline:6px}}
+
+.runBadge,#rooms sup {font-size:11px;font-weight:600;color:var(--mint);white-space:nowrap}
+#rooms sup {margin-left:3px}
+.guideList {margin-top:14px;display:grid;gap:6px}
+.guideList button[data-guide] {font:inherit;text-align:left;cursor:pointer;overflow-wrap:anywhere;background:none;border:0;color:var(--sub);padding:6px}
+.guideList button[data-guide]:hover {background:var(--active)}
+.guideList pre {white-space:pre-wrap;font:inherit;max-height:180px;overflow:auto;overflow-wrap:anywhere;border-left:2px solid var(--mint);padding:8px}
+
+.commitChecks {margin:20px 0 8px; font-size:13px; line-height:1.6}
+.checkHead,.checkRun {display:flex;align-items:center;gap:10px;padding:9px 0;flex-wrap:wrap;border-bottom:1px solid var(--line)}
+.checkHead button,.checkRun button {padding:6px 9px;font-size:12px}
+.checkHead button,.checkRun b {margin-left:auto}
+.checkRun [data-result=failure],.commitChecks [role=alert] {color:var(--err-ink)}
+.checkRun [data-result=success] {color:var(--mint)}
+#patchScope pre {font:12px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:270px;overflow:auto;padding:12px}

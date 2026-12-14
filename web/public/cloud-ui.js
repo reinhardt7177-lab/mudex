@@ -1,3 +1,5 @@
+import {showChecks,showReviews} from "./checks.js";
+import {guidePicker} from "./guidance.js";
 import { saveSource,readSource,forgetSource,pruneSources } from "./task-sources.js";
 import { mergeFiles,changesOf,diffView } from "./versions.js";
 import { DEFAULT_MODEL, DEFAULT_EFFORT, MODEL_LABEL, terraAvailable } from "./models.js";
@@ -95,7 +97,7 @@ export function setupCloud({state,esc,context,saveProject,applyProject,icon}) {
       <p>토큰은 탭 메모리에서 GitHub API로만 전송됩니다. <a target="_blank" rel="noreferrer" href="https://github.com/settings/personal-access-tokens/new">저장소별 토큰 만들기 ↗</a></p>
       <div class="cloudActions">${token || meta?'<button id="unlink">연결 해제</button>':""}<button class="solid" id="connectGit">저장소 열기</button></div>
       ${meta?`<hr><h3>${esc(meta.repo)} <small>${esc(meta.branch)} · ${esc(meta.sha.slice(0,7))}</small></h3>
-        <div class="cloudActions"><button id="actions">Actions 실행 및 기록</button><button id="chooseSource" class="solid">파일 선택 · ${connected.files.length}개</button></div><div id="runs"></div>`:""}`;
+        <div class="cloudActions"><button id="actions">Actions 실행</button><button id="reviews">PR 코드 리뷰</button><button id="chooseSource" class="solid">파일 선택 · ${connected.files.length}개</button></div><div class="commitChecks"></div><div id="runs"></div>`:""}`;
     action("#unlink",()=>{token="";connected=null;repo=ref="";gitPage();});
     action("#connectGit",async()=>{
       const next=repoName($("#repository").value), branch=$("#branchName").value.trim();
@@ -105,17 +107,21 @@ export function setupCloud({state,esc,context,saveProject,applyProject,icon}) {
       gitPage();
     });
     action("#chooseSource",()=>navigate("new"));
+    if(meta)showChecks(body.querySelector(".commitChecks"),github(token),meta,esc);
+    action("#reviews",()=>showReviews({root:$("#runs"),client:github(token),repo:meta.repo,esc,action,submit,baseSha:meta.sha}));
     action("#actions",async()=>{
       const client=github(token);
-      const [defs,runs]=await Promise.all([client.workflows(meta.repo),client.runs(meta.repo)]);
+      const defs=await client.workflows(meta.repo);
       const workflows=defs.workflows.filter(w=>w.state==="active");
       $("#runs").innerHTML=`<hr><h3>GitHub Actions</h3>${workflows.length?`<label>워크플로<select id="workflow">${workflows.map(w=>`<option value="${Number(w.id)}">${esc(w.name)}</option>`).join("")}</select></label><label>입력값 · JSON<input id="inputs" value="{}"></label><p>수동 실행을 허용한 워크플로만 실행할 수 있습니다. 브랜치와 입력값을 확인하세요.</p><button id="dispatch">워크플로 실행</button>`:"<p>활성 워크플로가 없습니다.</p>"}
-      ${runs.workflow_runs.map(r=>`<a class="run" href="https://github.com/${meta.repo}/actions/runs/${Number(r.id)}" target="_blank" rel="noreferrer">${esc(r.name)} · ${esc(r.head_branch)}<span>${esc(r.conclusion||r.status)} ↗</span></a>`).join("")}`;
+      `;
       action("#dispatch",async()=>{
         const inputs=JSON.parse($("#inputs").value);
         const workflow=$("#workflow");
         if(!confirm(meta.repo+" · "+meta.branch+"에서 "+workflow.selectedOptions[0].textContent+"을 실행할까요? 저장소 설정에 따라 비용 발생 또는 배포가 가능합니다."))return;
         await client.dispatch(meta,Number(workflow.value),inputs);
+        const fresh=document.createElement("div");fresh.className="commitChecks";
+        body.querySelector(".commitChecks").replaceWith(fresh);showChecks(fresh,client,meta,esc,true);
         $("#runs").innerHTML=`<p>실행을 요청했습니다. <a target="_blank" rel="noreferrer" href="https://github.com/${meta.repo}/actions">GitHub에서 확인 ↗</a></p>`;
       });
     });
@@ -123,11 +129,11 @@ export function setupCloud({state,esc,context,saveProject,applyProject,icon}) {
   async function submit(prompt,inputs,source,parent=null,previous=""){
     if(!prompt.trim())throw Error("작업 요청을 입력하세요.");
     if(inputs.length>16)throw Error("파일이 16개를 초과했습니다. 프로젝트로 저장한 뒤 필요한 파일을 선택하세요.");
-    const item={id:crypto.randomUUID(),title:prompt.split("\n")[0].slice(0,68),meta:source.meta,model:DEFAULT_MODEL,at:Date.now(),state:"queued",
+    const item={id:crypto.randomUUID(),review:!!source.review,title:prompt.split("\n")[0].slice(0,68),meta:source.meta,model:DEFAULT_MODEL,at:Date.now(),state:"queued",
       priorCost:parent?(parent.priorCost||0)+(parent.cost||0):0, parent:parent?.id,version:(parent?.version||0)+1};
-    const data={prompt:previous?"이전 작업 요약(참고용)\n"+previous.slice(0,1600)+"\n\n후속 요청\n"+prompt:prompt,model:DEFAULT_MODEL,effort:DEFAULT_EFFORT,files:inputs};
+    const data={review:item.review,prompt:previous?"이전 작업 요약(참고용)\n"+previous.slice(0,1600)+"\n\n후속 요청\n"+prompt:prompt,model:DEFAULT_MODEL,effort:DEFAULT_EFFORT,files:inputs};
     if(new Blob([JSON.stringify(data)]).size>128000)throw Error("요청 전체가 128KB를 넘습니다. 파일을 줄여 주세요.");
-    await saveSource(item.id,{...source,inputs});
+    if(!item.review)await saveSource(item.id,{...source,inputs});
     try{await request(item.id,"POST",data);}
     catch(e){await forgetSource(item.id);throw e;}
     tasks.unshift(item);store();navigate("tasks");
@@ -141,7 +147,7 @@ export function setupCloud({state,esc,context,saveProject,applyProject,icon}) {
       <label>작업 요청<textarea id="taskPrompt" rows="4" placeholder="구현할 기능이나 검토할 내용을 적어 주세요."></textarea></label>
       <div class="sourceRow"><label>소스<select id="source">${connected?`<option value="git">${esc(connected.meta.repo)} · ${esc(connected.meta.branch)}</option>`:""}${job?`<option value="local">${esc(job.id)}</option>`:""}<option value="none">빈 프로젝트</option></select></label>
       <div>모델<span id="remoteModel" class="fixedModel">${terraAvailable(state.st?.relay?.models)?MODEL_LABEL:"Terra 사용 불가"}</span></div></div>
-      <div id="pickFiles"></div>
+      <div id="pickFiles"></div><div id="gitGuides"></div>
       <p>비밀번호나 인증 키는 제외하세요. 연수 한도에서 모델 사용료가 차감됩니다.</p>
       <div class="cloudActions"><button id="editRepo">GitHub 연결</button><button id="submitTask" class="solid">클라우드 실행 ↑</button></div>`;
     $("#taskPrompt").value=draft;
@@ -151,6 +157,12 @@ export function setupCloud({state,esc,context,saveProject,applyProject,icon}) {
     const selected=()=>Array.from(body.querySelectorAll("#pickFiles input:checked"),box=>files[+box.value]);
     source.onchange=()=>{
       files=source.value==="git"?connected.files:source.value==="local"?local:[];
+      const fromGit=source.value==="git";
+      const guides=fromGit?connected.guides:source.value==="local"?job.files.map(f=>({path:f.file,size:f.size})):[];
+      guidePicker($("#gitGuides"),guides,async f=>(fromGit?await github(token).read(connected.meta,f):await textFile(job.id,f)).content,(_,text)=>{
+        if(!draft.includes(text))draft=draft.trim()+"\n\n"+text;
+        $("#taskPrompt").value=draft;
+      });
       const panel=$("#pickFiles");
       panel.innerHTML=source.value==="none"?"":`<div class="fileHead"><input type="search" placeholder="파일 찾기" aria-label="파일 찾기"><small id="selectedSize">0 / 16개</small></div><div class="fileOptions"></div>`;
       if(!panel.firstChild)return;
@@ -208,16 +220,17 @@ export function setupCloud({state,esc,context,saveProject,applyProject,icon}) {
     updateTask(item,result);store();
     const source=item.state==="done"?await readSource(item.id):null;
     const files=result.files||[],meta=item.meta;
-    const current=mergeFiles(source?.inputs||[],files);
+    const current=item.review?[]:mergeFiles(source?.inputs||[],files);
     const changes=changesOf(source?.base||[],current);
     const canContinue=!!source && current.length<=16;
     body.innerHTML=`<h2>${esc(item.title)}</h2><p>v${Number(item.version||1)} · ${statuses[item.state]} · ${esc(item.model)} ${costText(item)}</p>
       <p class="summary">${esc(result.summary||"작업 기록에서 진행 상황을 확인하세요.")}</p>
       ${item.parent && tasks.some(t=>t.id===item.parent)?'<button id="parentTask">이전 버전 열기</button>':""}
-      ${item.state==="done"&&!source?"<p>이 브라우저에 비교 원본이 없습니다. 결과 파일만 저장할 수 있습니다.</p>":""}
+      ${item.state==="done"&&!source&&!item.review?"<p>이 브라우저에 비교 원본이 없습니다. 결과 파일만 저장할 수 있습니다.</p>":""}
       ${changes.length?`<h3>원본 대비 변경 · ${changes.length}개</h3>`:""}
       ${changes.map((c,k)=>`<div class="pickChange"><input type="checkbox" data-pick="${k}" aria-label="${esc(c.path)} 선택" checked>${diffView(c,esc)}</div>`).join("")}
       ${meta?`<p>${esc(meta.repo)} · ${esc(meta.branch)} · ${esc(meta.sha.slice(0,7))}</p>`:""}
+      ${item.linked||item.review?'<div class="commitChecks"></div>':""}
       ${source?.project?`<p>원본 프로젝트 · ${esc(source.project)}</p>`:""}
       ${canContinue?`<details class="follow"><summary id="continueTask">이어서 수정</summary><textarea id="followText" rows="3" placeholder="이번 결과에서 바꿀 부분을 적어 주세요"></textarea><p>현재 버전 전체 파일 ${current.length}개와 요약을 보냅니다. 새 버전이 생기며 사용료가 추가됩니다.</p><button id="sendFollow" class="solid">다음 버전 만들기</button></details>`:""}
       <div class="cloudActions"><button id="deleteTask">삭제</button>${current.length?'<button id="saveFiles">새 프로젝트로 저장</button>':""}
@@ -225,6 +238,7 @@ export function setupCloud({state,esc,context,saveProject,applyProject,icon}) {
       ${changes.length && meta && !item.pr?'<button class="solid" id="createPull">초안 PR 만들기</button>':""}
       ${item.pr?.startsWith("https://github.com/")?`<a href="${esc(item.pr)}" target="_blank" rel="noreferrer">PR 열기 ↗</a>`:""}</div>`;
     body.scrollTop=0;
+    if(item.linked||item.review)showChecks(body.querySelector(".commitChecks"),github(token),item.linked||meta,esc,true);
     const selected=()=>Array.from(body.querySelectorAll("[data-pick]:checked"),b=>changes[Number(b.dataset.pick)]);
     const checkedFiles=()=>selected().map(c=>({path:c.path,content:c.after}));
     action("#parentTask",()=>detail(tasks.find(t=>t.id===item.parent)));
@@ -249,7 +263,8 @@ export function setupCloud({state,esc,context,saveProject,applyProject,icon}) {
       if(!chosen.length)throw Error("파일을 선택하세요.");
       if(!token)throw Error("GitHub 탭에서 쓰기 권한이 있는 토큰으로 연결한 뒤 작업 기록을 다시 열어 주세요.");
       if(!confirm(meta.repo+" → "+meta.branch+"에 대한 새 브랜치와 초안 PR을 만들까요? 같은 경로의 파일은 브랜치에서 전체 교체됩니다.\n"+chosen.map(f=>f.path).join("\n")))return;
-      item.pr=await github(token).pull(meta,item.title,chosen);
+      item.linked=await github(token).pull(meta,item.title,chosen,true);
+      item.pr=item.linked.url;
       store();await detail(item);
     });
   }
