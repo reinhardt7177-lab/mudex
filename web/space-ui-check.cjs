@@ -46,7 +46,7 @@ async function main() {
       });
       await p.addInitScript(()=>{if(window===top)localStorage.setItem("mudex.settings",JSON.stringify({code:"test"}));});
       await p.goto(base);
-      await p.waitForSelector("#model");
+      await p.waitForSelector(".start");
     }
     await prepare(page);
     const upload=(name,data)=>({name,mimeType:"text/plain",buffer:Buffer.from(data)});
