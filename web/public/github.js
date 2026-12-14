@@ -1,5 +1,22 @@
 import {guidePath} from "./guidance.js";
 import { validPath } from "./paths.js";
+import {draftTarget} from "./pull-target.js";
+
+function encodeText(text){
+  const bytes=new TextEncoder().encode(text);
+  let binary="";
+  for(let i=0;i<bytes.length;i+=16384)binary+=String.fromCharCode(...bytes.subarray(i,i+16384));
+  return btoa(binary);
+}
+// Git's blob ID lets us skip downloads for unchanged files.
+async function blobId(text){
+  const encoder=new TextEncoder(),bytes=encoder.encode(text);
+  const header=encoder.encode("blob "+bytes.length+"\0");
+  const data=new Uint8Array(header.length+bytes.length);
+  data.set(header);data.set(bytes,header.length);
+  const hash=await crypto.subtle.digest("SHA-1",data);
+  return Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,"0")).join("");
+}
 
 export function repoName(value){
   const repo=value.trim().replace(/^https:\/\/github\.com\//i,"").replace(/\/$/,"").replace(/\.git$/,"");
@@ -26,7 +43,62 @@ export function github(token="", request=fetch) {
     return n;
   };
   const prInfo=(repo,n)=>api(repo,"/pulls/"+number(n));
+  async function checkDraft(meta,target){
+    if(!token)throw Error("GitHub 탭에서 저장소 쓰기 권한이 있는 토큰을 연결하세요.");
+    if(!draftTarget(meta,target))throw Error("무덱스가 만든 초안 PR만 갱신할 수 있습니다.");
+    const pr=await prInfo(target.repo,target.number);
+    if(pr.state!=="open"||pr.merged||pr.draft!==true)throw Error("열려 있는 초안 PR만 갱신할 수 있습니다.");
+    if([pr.head,pr.base].some(ref=>ref?.repo?.full_name?.toLowerCase()!==target.repo.toLowerCase())||
+       pr.head.ref!==target.branch||pr.head.repo.default_branch===target.branch||pr.base.ref!==meta.branch)throw Error("PR의 저장소 또는 브랜치가 변경됐습니다. GitHub에서 확인하세요.");
+    if(pr.head.sha!==target.sha)throw Error("PR에 다른 커밋이 있습니다. 최신 버전에서 이어서 수정하세요.");
+  }
+  async function pullDiff(meta,target,files){
+    if(!files.length||files.length>32||files.some(f=>!validPath(f.path)||typeof f.content!=="string")||
+       new Set(files.map(f=>f.path.toLowerCase())).size!==files.length)throw Error("선택 파일과 경로를 확인하세요.");
+    await checkDraft(meta,target);
+    const {repo,sha}=target;
+    const commit=await api(repo,"/git/commits/"+sha);
+    const tree=await api(repo,"/git/trees/"+commit.tree.sha+"?recursive=1");
+    if(tree.truncated)throw Error("전체 파일을 확인할 수 없어 PR 갱신을 중단했습니다.");
+    const byPath=new Map(tree.tree.map(f=>[f.path,f]));
+    const changes=[];
+    for(const {path,content} of files){
+      const node=byPath.get(path);
+      let before=null;
+      if(node){
+        if(node.type!=="blob"||node.mode!=="100644"||node.size>1000000)throw Error(path+" 파일 형식 또는 크기를 확인하세요.");
+        if(node.sha===await blobId(content))continue;
+        const blob=await api(repo,"/git/blobs/"+enc(node.sha));
+        before=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(Uint8Array.from(atob(blob.content),c=>c.charCodeAt(0)));
+      }
+      if(before!==content)changes.push({path,before,after:content});
+    }
+    return changes;
+  }
   return {
+    pullDiff,
+    async appendPull(meta,target,title,files){
+      const changes=await pullDiff(meta,target,files);
+      if(!changes.length)throw Error("이미 PR에 반영된 내용입니다.");
+      await checkDraft(meta,target);
+      // GitHub checks expectedHeadOid atomically with the branch update.
+      const input={
+        branch:{repositoryNameWithOwner:target.repo,branchName:target.branch},
+        expectedHeadOid:target.sha,
+        message:{headline:title.split(/\r?\n/)[0].trim().slice(0,100)||"무덱스 후속 수정"},
+        fileChanges:{additions:changes.map(f=>({path:f.path,contents:encodeText(f.after)}))}
+      };
+      const query="mutation AppendMudex($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{oid}}}";
+      const r=await request("https://api.github.com/graphql",{
+        method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},
+        body:JSON.stringify({query,variables:{input}}),redirect:"error",cache:"no-store",referrerPolicy:"no-referrer"
+      });
+      const result=await r.json().catch(()=>null);
+      const sha=result?.data?.createCommitOnBranch?.commit?.oid;
+      if(!r.ok||!sha||sha===target.sha||!/^[a-f0-9]{40}$/.test(sha))
+        throw Error("추가 커밋을 확인하지 못했습니다. GitHub에서 최신 커밋과 쓰기 권한을 확인하세요.");
+      return {...target,sha};
+    },
     async checks(meta){
       const res=await api(meta.repo,"/actions/runs?head_sha="+enc(meta.sha)+"&per_page=100");
       return res.workflow_runs.filter(r=>r.head_sha===meta.sha);

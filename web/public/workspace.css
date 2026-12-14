@@ -245,3 +245,14 @@ body[data-studio=video] #openSpace {display:none}
 .trialViewport {position:relative;flex:1;min-height:0;overflow:hidden;margin:10px;display:grid;place-items:center}
 .trialViewer iframe {position:absolute;border:none;background:white;transform-origin:center;border-radius:8px;max-width:none;max-height:none}
 .trialViewer>small {padding:0 18px 12px;color:var(--sub);overflow-wrap:anywhere}
+
+.prSummary,.pullTools,.prPending {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.prSummary {font-size:13px;line-height:1.7;padding:13px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.prSummary small {display:block}
+.prSummary a {white-space:nowrap}
+.prPending {color:var(--err-ink);font-size:13px;padding:10px 0}
+#pullReview {margin:18px 0;padding:16px;border:1px solid var(--line2);border-radius:14px}
+#pullDelta {margin-top:10px;color:var(--sub);font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+#pullDelta .pullTools {margin-top:14px}
+#pullDelta .pickChange {color:var(--text)}
+@media(max-width:480px){#pullReview{padding:12px}.pullTools button{width:100%}}

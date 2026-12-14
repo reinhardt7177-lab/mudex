@@ -50,3 +50,57 @@ assert.equal(review.omitted,2);
 current="different";
 await assert.rejects(api.reviewFiles("org/repo",8,"abc"));
 console.log("Review scope, commit checks and reruns passed");
+
+const branch="codex/mudex-12345678-a",sha="a".repeat(40),updated="b".repeat(40);
+const target={repo:meta.repo,number:91,branch,sha,url:"https://github.com/org/repo/pull/91"};
+const pr={state:"open",draft:true,head:{repo:{full_name:meta.repo},ref:branch,sha},base:{ref:"main",repo:{full_name:meta.repo}}};
+let remote=structuredClone(pr),race=false;
+const writes=[];
+const request=async(url,opt)=>{
+  if(opt.method==="POST"){
+    assert.equal(url,"https://api.github.com/graphql");
+    const {query,variables:{input}}=JSON.parse(opt.body);
+    assert.match(query,/createCommitOnBranch/);
+    assert.equal(input.expectedHeadOid,sha);
+    assert.deepEqual(input.branch,{branchName:branch,repositoryNameWithOwner:meta.repo});
+    assert.equal(input.fileChanges.additions.length,1);
+    assert.equal(input.fileChanges.additions[0].path,"app.js");
+    assert.equal(Buffer.from(input.fileChanges.additions[0].contents,"base64").toString(),"수정 🎬");
+    writes.push(input);
+    if(race)return Response.json({errors:[{message:"head changed"}]});
+    remote.head.sha=updated;
+    return Response.json({data:{createCommitOnBranch:{commit:{oid:updated}}}});
+  }
+  if(url.endsWith("/pulls/91"))return Response.json(remote);
+  if(url.endsWith("/git/commits/"+sha))return Response.json({tree:{sha:"tree"}});
+  if(url.endsWith("/git/trees/tree?recursive=1"))return Response.json({tree:[
+    {type:"blob",mode:"100644",size:3,path:"app.js",sha:"previous"},
+    {type:"blob",mode:"120000",size:4,path:"link.js",sha:"link"}
+  ]});
+  if(url.endsWith("/git/blobs/previous"))return Response.json({content:btoa("old")});
+  throw Error(url);
+};
+const editor=github("token",request);
+const files=[{path:"app.js",content:"수정 🎬"},{path:"next.css",content:"hello"}];
+const chosen=files.slice(0,1);
+const append=()=>editor.appendPull(meta,target,"후속 요청",chosen);
+await assert.rejects(github("",request).appendPull(meta,target,"title",chosen));
+for(const bad of [{state:"closed"},{draft:false},{merged:true},{head:{...pr.head,ref:"main"}},
+  {head:{...pr.head,sha:updated}},{head:{...pr.head,repo:{full_name:"fork/repo"}}},{base:{...pr.base,ref:"other"}}]){
+  remote={...pr,...bad};
+  await assert.rejects(append());
+}
+remote=structuredClone(pr);
+assert.equal(writes.length,0);
+await assert.rejects(editor.pullDiff(meta,target,[{path:"link.js",content:"bad"}]));
+await assert.rejects(editor.appendPull(meta,target,"title",[{path:".env",content:"bad"}]));
+assert.deepEqual(await editor.pullDiff(meta,target,[{path:"app.js",content:"old"}]),[]);
+const delta=await editor.pullDiff(meta,target,files);
+assert.deepEqual(delta.map(f=>[f.path,f.before]),[["app.js","old"],["next.css",null]]);
+race=true;
+await assert.rejects(append());
+race=false;
+assert.deepEqual(await append(),{...target,sha:updated});
+await assert.rejects(append());
+assert.equal(writes.length,2);
+console.log("Draft PR update, selected files, no-op, branch identity, race and duplicate checks passed");

@@ -1,3 +1,4 @@
+import {inheritPull} from "./pull-target.js";
 import {setupVerification} from "./verification.js";
 import {showChecks,showReviews} from "./checks.js";
 import {guidePicker} from "./guidance.js";
@@ -32,10 +33,10 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
   let token="",repo="",ref="",connected=null,key="",tasks=[],timer,epoch=0,draft="",owner="",busy=false;
   let personal=false,ready=false;
   // A project name only identifies its source in the tab where it was submitted.
-  const origins=new Map();
+  const origins=new Map(),unsynced=new Map();
   document.addEventListener("mudex-account",()=>{
     epoch++;clearTimeout(timer);
-    personal=ready=false;tasks=[];origins.clear();
+    personal=ready=false;tasks=[];origins.clear();unsynced.clear();
     token=repo=ref=draft="";connected=null;
     $("#cloudCount").textContent="";
   });
@@ -159,6 +160,7 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
     if(inputs.length>16)throw Error("파일이 16개를 초과했습니다. 프로젝트로 저장한 뒤 필요한 파일을 선택하세요.");
     const item={id:crypto.randomUUID(),review:!!source.review,title:prompt.split("\n")[0].slice(0,68),meta:source.meta,model:DEFAULT_MODEL,at:Date.now(),state:"queued",
       priorCost:parent?(parent.priorCost||0)+(parent.cost||0):0, parent:parent?.id,version:(parent?.version||0)+1};
+    if(!personal)inheritPull(item,parent);
     const data={review:item.review,prompt:previous?"이전 작업 요약(참고용)\n"+previous.slice(0,1600)+"\n\n후속 요청\n"+prompt:prompt,model:DEFAULT_MODEL,effort:DEFAULT_EFFORT,files:inputs};
     if(new Blob([JSON.stringify(data)]).size>128000)throw Error("요청 전체가 128KB를 넘습니다. 파일을 줄여 주세요.");
     if(personal){
@@ -280,6 +282,10 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
       throw e;
     }
     epoch++;clearTimeout(timer);
+    if(personal){
+      if(result.pullTarget)item.pullTarget=result.pullTarget;
+      if(result.linked){item.linked=result.linked;item.pr=result.linked.url;unsynced.delete(item.id);}
+    }else if(item.parent)inheritPull(item,tasks.find(t=>t.id===item.parent));
     updateTask(item,result);store();
     const source=item.state!=="done"?null:personal?result.source:await readSource(item.id);
     if(personal&&source&&origins.has(item.id))source.project=origins.get(item.id);
@@ -287,6 +293,10 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
     const current=item.review?[]:mergeFiles(source?.inputs||[],files);
     const changes=changesOf(source?.base||[],current);
     const canContinue=!!source && current.length<=16;
+    const waiting=unsynced.get(item.id);
+    const linked=item.linked||waiting;
+    const target=!linked&&source&&item.state==="done"?item.pullTarget:null;
+    const link=linked||target;
     body.innerHTML=`<h2>${esc(item.title)}</h2><p>v${Number(item.version||1)} · ${statuses[item.state]} · ${esc(item.model)} ${costText(item)}</p>
       <p class="summary">${esc(result.summary||"작업 기록에서 진행 상황을 확인하세요.")}</p>
       ${item.parent && tasks.some(t=>t.id===item.parent)?'<button id="parentTask">이전 버전 열기</button>':""}
@@ -294,14 +304,20 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
       ${changes.length?`<h3>원본 대비 변경 · ${changes.length}개</h3>`:""}
       ${changes.map((c,k)=>`<div class="pickChange"><input type="checkbox" data-pick="${k}" aria-label="${esc(c.path)} 선택" checked>${diffView(c,esc)}</div>`).join("")}
       ${meta?`<p>${esc(meta.repo)} · ${esc(meta.branch)} · ${esc(meta.sha.slice(0,7))}</p>`:""}
-      ${item.linked||item.review?'<div class="commitChecks"></div>':""}
+      ${link?`<section class="prSummary"><div><strong>초안 PR #${Number(link.number)}</strong> · ${target?"비교 기준":"반영된 커밋"} <code>${esc(link.sha.slice(0,7))}</code>
+        <small>${esc(link.branch)} → ${esc(meta.branch)}</small></div>
+        <a href="https://github.com/${esc(link.repo)}/pull/${Number(link.number)}" target="_blank" rel="noreferrer">PR 열기 ↗</a></section>`:""}
+      ${waiting?'<div class="prPending">GitHub 반영 완료 · 보관함에 연결 기록을 저장하지 못했습니다.<button id="retryLink">연결 기록 다시 저장</button></div>':""}
+      ${linked||item.review?'<div class="commitChecks"></div>':""}
       ${source?.project?`<p>원본 프로젝트 · ${esc(source.project)}</p>`:""}
       ${source&&current.length&&!item.review?'<section id="verifyTask" aria-label="실행 및 검사"></section>':""}
       ${canContinue?`<details class="follow"><summary id="continueTask">이어서 수정</summary><textarea id="followText" rows="3" placeholder="이번 결과에서 바꿀 부분을 적어 주세요"></textarea><p>현재 버전 전체 파일 ${current.length}개와 요약을 보냅니다. 새 버전이 생기며 사용료가 추가됩니다.</p><button id="sendFollow" class="solid">다음 버전 만들기</button></details>`:""}
+      ${target?`<section id="pullReview"><div class="pullTools"><strong>PR #${Number(target.number)} 이어서 수정</strong>
+        <button id="comparePull">PR과 비교</button></div><div id="pullDelta" aria-live="polite">초안과 비교한 뒤 추가할 파일을 선택하세요.</div></section>`:""}
       <div class="cloudActions"><button id="deleteTask">삭제</button>${current.length?'<button id="saveFiles">새 프로젝트로 저장</button>':""}
       ${changes.length && source?.project?'<button id="applyFiles" class="solid">원본에 선택 적용</button>':""}
-      ${changes.length && meta && !item.pr?'<button class="solid" id="createPull">초안 PR 만들기</button>':""}
-      ${item.pr?.startsWith("https://github.com/")?`<a href="${esc(item.pr)}" target="_blank" rel="noreferrer">PR 열기 ↗</a>`:""}</div>`;
+      ${changes.length && meta && !item.pr && !link?'<button class="solid" id="createPull">초안 PR 만들기</button>':""}
+      ${!link&&item.pr?.startsWith("https://github.com/")?`<a href="${esc(item.pr)}" target="_blank" rel="noreferrer">PR 열기 ↗</a>`:""}</div>`;
     body.scrollTop=0;
     if(personal){
       const generation=epoch;
@@ -320,7 +336,7 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
       };
       timer=setTimeout(check,Math.max(0,Math.min(item.expires-Date.now(),30000)));
     }
-    if(item.linked||item.review)showChecks(body.querySelector(".commitChecks"),github(token),item.linked||meta,esc,true);
+    if(linked||item.review)showChecks(body.querySelector(".commitChecks"),github(token),linked||meta,esc,true);
     const selected=()=>Array.from(body.querySelectorAll("[data-pick]:checked"),b=>changes[Number(b.dataset.pick)]);
     const checkedFiles=()=>selected().map(c=>({path:c.path,content:c.after}));
     action("#parentTask",()=>detail(tasks.find(t=>t.id===item.parent)));
@@ -346,15 +362,64 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
       if(!snapshot.length)throw Error("저장할 파일을 선택하세요.");
       await saveProject(item.title,snapshot,source?.project);d.close();
     });
+    async function recordPull(receipt){
+      if(personal){
+        unsynced.set(item.id,receipt);
+        try{
+          await space.request("taskLink",{id:item.id,linked:receipt,expectedHead:item.pullTarget?.sha});
+        }catch(e){
+          await detail(item);
+          if(unsynced.has(item.id))throw e;
+          return;
+        }
+        unsynced.delete(item.id);
+      }
+      item.linked=receipt;item.pr=receipt.url;
+      store();await detail(item);
+    }
+    action("#retryLink",()=>recordPull(waiting));
+    if(target)for(const box of body.querySelectorAll("[data-pick]")){
+      box.addEventListener("change",()=>{
+        $("#pullDelta").textContent="선택이 바뀌었습니다. PR과 다시 비교하세요.";
+      });
+    }
+    action("#comparePull",async()=>{
+      const delta=$("#pullDelta");
+      delta.textContent="PR의 변경 사항을 확인하고 있습니다…";
+      let rows;
+      try{rows=await github(token).pullDiff(meta,target,current);}
+      catch(e){delta.textContent=e.message;return;}
+      if(!rows.length){delta.textContent="이 버전의 파일은 이미 PR과 일치합니다.";return;}
+      const updated=new Set(changesOf(source.inputs,current).map(c=>c.path));
+      const picked=new Set(selected().map(c=>c.path));
+      delta.innerHTML=`<p>이 목록에서 체크한 파일만 커밋합니다. 기준 커밋 <code>${esc(target.sha.slice(0,7))}</code></p>
+        ${rows.map((c,i)=>`<div class="pickChange"><input type="checkbox" data-pr-pick="${i}" aria-label="PR에 ${esc(c.path)} 추가" ${updated.has(c.path)&&picked.has(c.path)?"checked":""}>${diffView(c,esc)}</div>`).join("")}
+        <div class="pullTools"><small id="prCount"></small><button id="appendPull" class="solid">선택한 파일 커밋</button></div>`;
+      const chosen=()=>Array.from(delta.querySelectorAll("[data-pr-pick]:checked"),box=>rows[Number(box.dataset.prPick)]);
+      const count=()=>{
+        const n=chosen().length;
+        $("#prCount").textContent=n+" / "+rows.length+"개 선택";
+        $("#appendPull").disabled=!n;
+      };
+      delta.onchange=count;count();
+      action("#appendPull",async()=>{
+        const files=chosen().map(c=>({path:c.path,content:c.after}));
+        if(!files.length)throw Error("PR에 추가할 파일을 선택하세요.");
+        if(!confirm(target.repo+" · 초안 PR #"+target.number+"에 다음 파일을 커밋할까요?\n"+target.branch+" · "+target.sha.slice(0,7)+" 기준\n"+files.map(f=>f.path).join("\n")+"\n선택한 파일은 전체 내용으로 교체되며 Actions 비용이 발생할 수 있습니다."))return;
+        const boxes=body.querySelectorAll("[data-pick],[data-pr-pick]");
+        boxes.forEach(b=>b.disabled=true);
+        try{
+          const receipt=await github(token).appendPull(meta,target,item.title,files);
+          await recordPull(receipt);
+        }finally{boxes.forEach(b=>b.disabled=false);}
+      });
+    });
     action("#createPull",async()=>{
       const chosen=checkedFiles();
       if(!chosen.length)throw Error("파일을 선택하세요.");
       if(!token)throw Error("GitHub 탭에서 쓰기 권한이 있는 토큰으로 연결한 뒤 작업 기록을 다시 열어 주세요.");
       if(!confirm(meta.repo+" → "+meta.branch+"에 대한 새 브랜치와 초안 PR을 만들까요? 같은 경로의 파일은 브랜치에서 전체 교체됩니다.\n"+chosen.map(f=>f.path).join("\n")))return;
-      item.linked=await github(token).pull(meta,item.title,chosen,true);
-      item.pr=item.linked.url;
-      if(personal)await space.request("taskLink",{id:item.id,linked:item.linked});
-      store();await detail(item);
+      await recordPull(await github(token).pull(meta,item.title,chosen,true));
     });
     const root=body.querySelector("#verifyTask");
     if(root)await setupVerification({root,item,source,current,changes,selected,space,personal,action,esc,

@@ -45,6 +45,10 @@ async function main() {
     global.fetch=async (url,opts)=>{
       if(url.endsWith("/status"))return Response.json({models:["gpt-6.1-terra"]});
       calls.push(JSON.parse(opts.body));
+      if(calls.at(-1).input.includes("Follow PR")){
+        const files=[{path:"main.js",content:"second"},{path:"color.css",content:"body{color:red}"}];
+        return Response.json({output:[{content:[{type:"output_text",text:JSON.stringify({summary:"Follow-up",files})}]}]});
+      }
       return Response.json({mudex:{cost_usd:0.015},output:[{content:[{type:"output_text",text:JSON.stringify({summary:"Synced result",files:[{path:"main.js",content:"document.body.append('Updated');document.body.style.minWidth='490px'"}]})}]}]});
     };
     const prod="https://mudex.mumuworld.com";
@@ -267,6 +271,11 @@ async function main() {
     await page.getByText("격리 실행 및 검사",{exact:true}).waitFor();
     assert.match(await page.innerText(".cloudPanel[open]"),/비공개 검사 사본/);
     assert.equal(calls.length,3);
+    const finishNext=async()=>{
+      const job=[...jobs.values()].find(job=>job.db.get("job")?.state==="queued");
+      assert(job);await job.alarm();
+    };
+    await require("./pull-flow.cjs")(page,finishNext);
     assert.deepEqual(errors,[]);
     console.log("Space UI private preview, cross-device history, deletion, logout, restore, isolated run cancellation and private build passed");
   } finally { await browser.close(); }

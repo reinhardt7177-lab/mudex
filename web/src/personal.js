@@ -1,5 +1,6 @@
 import {goodFiles} from "./cloud.js";
 import {DEFAULT_MODEL} from "../public/models.js";
+import {draftTarget,inheritPull} from "../public/pull-target.js";
 
 const reply=(data,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
 const fail=(status,error)=>reply({error},status);
@@ -82,6 +83,7 @@ export class PersonalTasks {
       const card={id,meta,review:!!input.review,model:DEFAULT_MODEL,state:"queued",at:now,expires,
         title:String(a.title||input.prompt).slice(0,68),parent:parent?.id,version:(parent?.version||0)+1,
         priorCost:parent?(parent.priorCost||0)+(parent.cost||0):0};
+      inheritPull(card,parent);
       const source=card.review?null:{meta,inputs:input.files,base:prior?.base||input.files};
       this.sql.exec("INSERT INTO work VALUES (?,?,?,?)",id,expires,JSON.stringify(card),JSON.stringify(source));
       await this.schedule();
@@ -102,7 +104,11 @@ export class PersonalTasks {
     if(a.action==="taskLink"){
       const linked=repository(a.linked);
       const n=a.linked?.number;
-      if(!linked||linked.repo!==card.meta?.repo||!Number.isSafeInteger(n)||n<=0)return fail(400,"PR 정보를 확인하세요.");
+      if(card.state!=="done"||card.review||!linked||!draftTarget(card.meta,{...linked,number:n}))return fail(400,"PR 정보를 확인하세요.");
+      const old=card.linked||card.pullTarget;
+      if(old&&(old.number!==n||old.branch!==linked.branch))return fail(409,"기존 PR과 일치하지 않습니다.");
+      if(card.linked)return old.sha===linked.sha?reply({ok:true}):fail(409,"이 버전은 이미 PR에 반영됐습니다.");
+      if(a.expectedHead!==old?.sha||old?.sha===linked.sha)return fail(409,"기준 커밋이 일치하지 않습니다.");
       card.pr="https://github.com/"+linked.repo+"/pull/"+n;
       card.linked={...linked,number:n,url:card.pr};
       this.sql.exec("UPDATE work SET card=? WHERE id=?",JSON.stringify(card),id);
@@ -116,10 +122,15 @@ export class PersonalTasks {
     const current=this.item(id);
     if(!current)return missing();
     const fresh=JSON.parse(current.card);
+    if(fresh.parent&&!fresh.linked&&!fresh.pullTarget){
+      const previous=this.item(fresh.parent);
+      if(previous)inheritPull(fresh,JSON.parse(previous.card));
+    }
     fresh.state=result.state;
     if(result.cost!=null)fresh.cost=Number(result.cost);
     this.sql.exec("UPDATE work SET card=? WHERE id=?",JSON.stringify(fresh),id);
     if(a.summary)return reply({state:fresh.state,cost:fresh.cost});
-    return reply({...result,source:result.state==="done"?JSON.parse(current.source):null});
+    return reply({...result,source:result.state==="done"?JSON.parse(current.source):null,
+      linked:fresh.linked,pullTarget:fresh.pullTarget});
   }
 }
