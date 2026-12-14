@@ -10,6 +10,12 @@ import { runAgent, relayStatus, DEFAULT_RELAY, DEFAULT_MODEL, DEFAULT_EFFORT } f
 const SKEY = "mudex.settings";
 const settings = JSON.parse(localStorage.getItem(SKEY) ?? "{}");
 const saveSettings = () => localStorage.setItem(SKEY, JSON.stringify(settings));
+// Older builds stored a per-browser model and reasoning level.
+if ("model" in settings || "effort" in settings) {
+  delete settings.model;
+  delete settings.effort;
+  saveSettings();
+}
 const relay = () => settings.relay ?? DEFAULT_RELAY;
 
 // ---------- 실시간 이벤트(EventSource 대신) ----------
@@ -150,7 +156,7 @@ async function startRun(id, text, imageModel) {
   };
   const t0 = Date.now();
   try {
-    const res = await runAgent({ code: settings.code, relay: relay(), model: settings.model ?? DEFAULT_MODEL, effort: settings.effort ?? DEFAULT_EFFORT, instruction: text, messages, ctx });
+    const res = await runAgent({ code: settings.code, relay: relay(), model: DEFAULT_MODEL, effort: DEFAULT_EFFORT, instruction: text, messages, ctx });
     await save(res.messages);
     await emit(id, { type: "done", verify, cost_usd: res.totalCost, seconds: Math.round((Date.now() - t0) / 1000) });
   } catch (e) {
@@ -190,7 +196,7 @@ async function exportZip(id) {
 async function state(local) {
   const s = {
     code_set: !!settings.code, code_hint: settings.code ? settings.code.slice(0, 8) + "····" : null, name: settings.name ?? null, cohort: settings.cohort ?? null,
-    model: settings.model ?? DEFAULT_MODEL, effort: settings.effort ?? DEFAULT_EFFORT, approval: settings.approval ?? "ask",
+    model: DEFAULT_MODEL, effort: DEFAULT_EFFORT, approval: settings.approval ?? "ask",
     theme: settings.theme ?? "b", skills: [], jobs: await listJobs(), web: true, can_pick_folder: canPickFolder(),
     hf: { logged_in: hf.loggedIn, logging_in: !!hf.pendingLogin, account: hf.account },
   };
@@ -230,7 +236,6 @@ const routes = [
     if (b.theme) settings.theme = b.theme === "a" ? "a" : "b";
     saveSettings(); return J({ ok: true });
   }],
-  ["POST", /^\/api\/model$/, async (u, init) => { const b = await body(init); settings.model = b.model; settings.effort = b.effort; saveSettings(); return J({ ok: true }); }],
   ["POST", /^\/api\/hf\/logout$/, async () => { hf.logout(); return J({ ok: true }); }],
   ["GET", /^\/api\/connectors$/, async () => J({ connectors: connectors.view(), safe_tools: SAFE_TOOLS })],
   ["POST", /^\/api\/connectors$/, async (u, init) => { try { return J(connectors.add(await body(init))); } catch (e) { return J({ error: e.message }, 400); } }],

@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL, DEFAULT_EFFORT, MODEL_LABEL, terraAvailable } from "./models.js";
 import { github, repoName } from "./github.js";
 import { validPath } from "./paths.js";
 import { settings, fileBlob } from "./backend.js";
@@ -115,12 +116,10 @@ export function setupCloud({state,esc,context,saveProject,icon}) {
       <p>선택한 파일과 요청을 서버로 보냅니다. 탭을 닫아도 AI가 계속 작업합니다. 결과는 완료 후 24시간 동안 보관합니다.</p>
       <label>작업 요청<textarea id="taskPrompt" rows="4" placeholder="구현할 기능이나 검토할 내용을 적어 주세요."></textarea></label>
       <div class="sourceRow"><label>소스<select id="source">${connected?`<option value="git">${esc(connected.meta.repo)} · ${esc(connected.meta.branch)}</option>`:""}${job?`<option value="local">${esc(job.id)}</option>`:""}<option value="none">빈 프로젝트</option></select></label>
-      <label>모델<select id="remoteModel"></select></label></div>
+      <div>모델<span id="remoteModel" class="fixedModel">${terraAvailable(state.st?.relay?.models)?MODEL_LABEL:"Terra 사용 불가"}</span></div></div>
       <div id="pickFiles"></div>
       <p>비밀번호나 인증 키는 제외하세요. 연수 한도에서 모델 사용료가 차감됩니다.</p>
       <div class="cloudActions"><button id="editRepo">GitHub 연결</button><button id="submitTask" class="solid">클라우드 실행 ↑</button></div>`;
-    $("#remoteModel").replaceChildren(...Array.from($("#model").options,o=>new Option(o.text,o.value)));
-    $("#remoteModel").value=$("#model").value;
     $("#taskPrompt").value=draft;
     $("#taskPrompt").oninput=e=>draft=e.target.value;
     const source=$("#source");
@@ -153,8 +152,8 @@ export function setupCloud({state,esc,context,saveProject,icon}) {
       const prompt=draft.trim(),chosen=selected();
       if(!prompt)throw Error("작업 요청을 적어 주세요.");
       if(chosen.length>16||chosen.reduce((s,f)=>s+f.size,0)>120000)throw Error("파일은 16개, 합계 120KB까지 선택하세요.");
-      if (!$("#remoteModel").value) throw Error("사용 가능한 대화 모델이 없습니다. 강사님께 알려 주세요.");
-      const [model,effort]=$("#remoteModel").value.split("|");
+      if (!terraAvailable(state.st?.relay?.models)) throw Error("사용 가능한 대화 모델이 없습니다. 강사님께 알려 주세요.");
+      const model=DEFAULT_MODEL, effort=DEFAULT_EFFORT;
       const meta=source.value==="git"?connected.meta:null;
       const inputs=await Promise.all(chosen.map(f=>meta?github(token).read(meta,f):textFile(job.id,f)));
       const item={id:crypto.randomUUID(),title:prompt.split("\n")[0].slice(0,68),meta,model,at:Date.now(),state:"queued"};

@@ -4,9 +4,8 @@ import { CORE_TOOLS, MCP_TOOLS } from "./tools.js";
 import { VIDEO_TOOLS } from "./video.js";
 
 export const DEFAULT_RELAY = "https://nqspbiprvsbjluqpjvpo.supabase.co/functions/v1/mudex-relay";
-import { DEFAULT_MODEL, keyError } from "./models.js";
-export { DEFAULT_MODEL };
-export const DEFAULT_EFFORT = "medium";
+import { DEFAULT_MODEL, DEFAULT_EFFORT, keyError } from "./models.js";
+export { DEFAULT_MODEL, DEFAULT_EFFORT };
 
 const SYSTEM = `너는 '무덱스'다. 사용자의 프로젝트 폴더 안에서 일한다. 프로젝트는 브라우저 저장소나 사용자가 선택한 PC 폴더에 있다.
 사용자는 초·중등 교사이고 코딩을 잘 모른다. 말투는 짧고 친절한 한국어 존댓말, 전문 용어는 풀어서.
@@ -93,7 +92,7 @@ export async function runAgent({ code, relay = DEFAULT_RELAY, model = DEFAULT_MO
   let totalCost = 0;
   for (let step = 0; step < maxSteps; step++) {
     if (ctx.signal?.aborted) throw new Error("멈췄습니다.");
-    const res = await respond(code, relay, { model, instructions: system, input: history, tools, ...(/^gpt-4/.test(model) ? {} : { reasoning: { effort } }), store: false, include: ["reasoning.encrypted_content"] }, ctx.signal,
+    const res = await respond(code, relay, { model, instructions: system, input: history, tools, reasoning: { effort }, store: false, include: ["reasoning.encrypted_content"] }, ctx.signal,
       () => ctx.emit({ type: "assistant", text: "사람이 많아 AI가 바빠요. 잠깐 기다렸다가 저절로 다시 해요." }));
     totalCost += res.mudex?.cost_usd ?? 0;
     ctx.emit({ type: "cost", step, cost_usd: res.mudex?.cost_usd, remaining_usd: res.mudex?.remaining_usd });

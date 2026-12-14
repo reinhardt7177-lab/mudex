@@ -1,4 +1,3 @@
-import { CHAT_MODELS, DEFAULT_MODEL } from "./models.js";
 const builtins = {
   code: [
     ["웹앱 제작", "사용 흐름을 먼저 정리하고 반응형 웹앱을 만든 뒤 check_page로 실행 결과와 오류를 확인해 주세요."],
@@ -100,19 +99,4 @@ export function setupContext(room, modal) {
     get items() { return items; },
     restore(value) { items = value || []; draw(); }
   };
-}
-
-export function populateModels(select, state) {
-  const allowed = state.relay?.models;
-  const choices = [...CHAT_MODELS].filter(([id]) => !Array.isArray(allowed) || allowed.includes(id));
-  select.replaceChildren(...choices.map(([id, name]) => new Option(name, id + "|medium")));
-  select.disabled = !choices.length;
-  if (!choices.length) {
-    select.add(new Option("사용 가능한 모델 없음", ""));
-    return;
-  }
-  const ids = choices.map(([id]) => id);
-  const model = ids.includes(state.model) ? state.model : ids.includes(DEFAULT_MODEL) ? DEFAULT_MODEL : ids[0];
-  select.value = model + "|medium";
-  if (model !== state.model || state.effort !== "medium") select.dispatchEvent(new Event("change"));
 }

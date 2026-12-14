@@ -1,6 +1,7 @@
 import { setupCloud } from "./cloud-ui.js";
 // 무덱스 화면(웹판). /api와 실시간 이벤트는 backend.js가 브라우저 안에서 받아 처리한다.
-import { setupContext, populateModels } from "./studio.js";
+import { MODEL_LABEL, terraAvailable } from "./models.js";
+import { setupContext } from "./studio.js";
 import { roomFor, assignRoom, ready, openLocalFolder, grantFolder, fileBlob } from "./backend.js";
 import { toolKo, TOOL_KO } from "./connectors.js";
 await ready;
@@ -1065,7 +1066,7 @@ function applyState() {
     if (images.includes(previous)) select.value = previous;
     select.parentElement.hidden = images.length === 0;
   }
-  if (S.st) { populateModels($("#model"), S.st); $("#approval").value = S.st.approval; renderThemeBtn(); }
+  if (S.st) { $("#model").textContent = terraAvailable(S.st.relay?.models) ? MODEL_LABEL : "Terra 사용 불가"; $("#approval").value = S.st.approval; renderThemeBtn(); }
   renderSide(); renderFoot();
   if (!S.jobId) { renderEmpty(); renderRight(); }
 }
@@ -1130,7 +1131,7 @@ async function sendOnce(fromKey) {
   const t = $("#input").value.trim();
   if (!t) return;
   if (!S.st?.code_set) return showEntry();
-  if ($("#model").disabled) return toast("사용 가능한 대화 모델이 없습니다. 강사님께 알려 주세요.");
+  if (!terraAvailable(S.st.relay?.models)) return toast("사용 가능한 대화 모델이 없습니다. 강사님께 알려 주세요.");
   const videoModel = room === "video" && $("#videoModel").value;
   const message = context.message(t) + (videoModel ? "\n\n영상 생성 요청인 경우에만 힉스필드에서 " + videoModel + " 모델을 조회하세요. 사용 불가 시 대체 모델을 쓰기 전에 물어보세요." : "");
   const attached = context.items;
@@ -1245,7 +1246,6 @@ $("#approval").onchange = (e) => api("POST", "/api/settings", { approval: e.targ
 $("#imageModel").onchange = e => localStorage.setItem("mudex.imageModel", e.target.value);
 $("#videoModel").value = localStorage.getItem("mudex.videoModel") || "";
 $("#videoModel").onchange = e => localStorage.setItem("mudex.videoModel", e.target.value);
-$("#model").onchange = (e) => { const [model, effort] = e.target.value.split("|"); api("POST", "/api/model", { model, effort }); };
 bindDrop($("#composer"));
 document.querySelectorAll(".tab").forEach(t => {
   t.setAttribute("role", "button");

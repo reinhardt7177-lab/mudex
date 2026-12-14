@@ -1,9 +1,7 @@
-export const DEFAULT_MODEL = "gpt-5-mini";
-export const CHAT_MODELS = new Map([
-  ["gpt-5-nano", "GPT-5 Nano · 절약"],
-  [DEFAULT_MODEL, "GPT-5 Mini · 기본"],
-  ["gpt-6.1-terra", "GPT-6.1 Terra · 고급"],
-]);
+export const DEFAULT_MODEL = "gpt-6.1-terra";
+export const MODEL_LABEL = "GPT-6.1 Terra";
+export const DEFAULT_EFFORT = "medium";
+export const terraAvailable = models => !Array.isArray(models) || models.includes(DEFAULT_MODEL);
 
 export function keyError(error) {
   const detail = [error?.code, error?.message].join(" ");

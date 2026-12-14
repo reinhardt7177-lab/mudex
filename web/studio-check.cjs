@@ -31,15 +31,14 @@ async function main() {
     });
     await page.addInitScript(() => {
       if (window !== top) return;
-      if (!localStorage.getItem("mudex.settings")) localStorage.setItem("mudex.settings",JSON.stringify({code:"test",model:"gpt-5",effort:"high"}));
+      if (!localStorage.getItem("mudex.settings")) localStorage.setItem("mudex.settings",JSON.stringify({code:"test",model:"gpt-5-mini",effort:"high"}));
     });
     await page.goto("http://127.0.0.1:"+server.address().port);
     const shot = name => page.screenshot({path:path.join(require("os").tmpdir(),name+".png")});
-    await page.waitForSelector("#model option[value='gpt-5-nano|medium']",{state:"attached"});
-    const names=["GPT-5 Nano · 절약","GPT-5 Mini · 기본","GPT-6.1 Terra · 고급"];
+    await page.waitForSelector("#model");
     await page.waitForSelector("#imageModel option",{state:"attached"});
-    assert.deepEqual(await page.locator("#model option").allTextContents(),names);
-    assert.equal(await page.inputValue("#model"),"gpt-5-mini|medium");
+    assert.equal(await page.locator("#model").textContent(),"GPT-6.1 Terra");
+    assert.equal(await page.locator("select#model").count(),0);
     await shot("mudex-home");
     const cloudCalls = [];
     await page.route("https://api.github.com/**", r => {
@@ -61,13 +60,14 @@ async function main() {
     await page.fill("#githubToken","fake-test-token");
     await page.click("#connectGit");
     await page.click("#chooseSource");
-    assert.deepEqual(await page.locator("#remoteModel option").allTextContents(),names);
+    assert.equal(await page.locator("#remoteModel").textContent(),"GPT-6.1 Terra");
+    assert.equal(await page.locator("select#remoteModel").count(),0);
     await page.fill("#taskPrompt","클라우드 확인");
     await page.check("#pickFiles input[type=checkbox]");
     await shot("mudex-cloud");
     await page.click("#submitTask");
     await page.waitForSelector(".remoteJob");
-    assert.equal(cloudCalls[0].model,"gpt-5-mini");
+    assert.equal(cloudCalls[0].model,"gpt-6.1-terra");
     assert.equal(cloudCalls[0].files[0].content,"hello");
     assert(!JSON.stringify(cloudCalls).includes("fake-test-token"));
     await page.reload();
@@ -75,7 +75,7 @@ async function main() {
     await page.click(".remoteJob");
     await page.getByText("원격 작업 완료",{exact:true}).waitFor();
     await page.click("#closeCloud");
-    await page.waitForSelector("#model option[value='gpt-5-nano|medium']",{state:"attached"});
+    await page.waitForSelector("#model");
     await page.selectOption("#imageModel","image-two");
     await page.click("#skills");
     await page.click("dialog summary");
@@ -83,7 +83,6 @@ async function main() {
     await page.waitForFunction(()=>document.querySelector("dialog textarea").value==="반드시 테스트하기");
     await page.click("dialog .pri");
     await page.click('[data-skill="my-check"]');
-    await page.selectOption("#model","gpt-5-nano|medium");
     await page.click("#addUrl");
     await page.fill(".modal input","https://example.org/docs");
     await page.click(".modal .pri");
@@ -93,7 +92,7 @@ async function main() {
     await page.click("#send");
     await page.waitForSelector(".job.on");
     await page.getByText("완료",{exact:true}).first().waitFor();
-    assert.equal(calls[0].model,"gpt-5-nano");
+    assert.equal(calls[0].model,"gpt-6.1-terra");
     assert.match(JSON.stringify(calls[0].input),/example.org.*|https:/);
     assert.match(JSON.stringify(calls[0].input),/적용 스킬/);
     assert(JSON.stringify(calls[0].input).includes("반드시 테스트하기"));
@@ -145,8 +144,7 @@ async function main() {
     await page.click(".change summary");
     assert.deepEqual(await page.locator(".change pre").allTextContents(),["Hello","Welcome"]);
     await page.reload();
-    await page.waitForSelector("#model option[value='gpt-5-nano|medium']",{state:"attached"});
-    assert.equal(await page.inputValue("#model"),"gpt-5-nano|medium");
+    await page.waitForSelector("#model");
     if (process.argv[4]) {
       await page.click('[data-room="video"]');
       await page.getByRole("heading",{name:"웹 만들어줘"}).waitFor();
