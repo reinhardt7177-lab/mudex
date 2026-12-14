@@ -422,16 +422,25 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
       await recordPull(await github(token).pull(meta,item.title,chosen,true));
     });
     const root=body.querySelector("#verifyTask");
-    if(root)await setupVerification({root,item,source,current,changes,selected,space,personal,action,esc,
-      onCopy:async files=>{
-        if(!space.name){d.close();space.open();return;}
-        if(!confirm(space.name+"에 선택한 파일 "+files.length+"개를 비공개 검사 사본으로 최대 24시간 보관할까요? 브라우저 기록은 유지되며 별도로 삭제할 수 있습니다. AI 호출과 빌드는 시작하지 않습니다."))return;
-        const id=crypto.randomUUID();
-        await space.request("taskCopy",{id,title:item.title,version:item.version,files});
-        await init(true);
-        await detail(tasks.find(t=>t.id===id));
-      },
-      onFix:value=>{fix=value;}
-    });
+    if(!root)return;
+    // Restore the exact file selection before allowing any action on this version.
+    body.inert=true;
+    body.setAttribute("aria-busy","true");
+    try{
+      await setupVerification({root,item,source,current,changes,selected,space,personal,action,esc,
+        onCopy:async files=>{
+          if(!space.name){d.close();space.open();return;}
+          if(!confirm(space.name+"에 선택한 파일 "+files.length+"개를 비공개 검사 사본으로 최대 24시간 보관할까요? 브라우저 기록은 유지되며 별도로 삭제할 수 있습니다. AI 호출과 빌드는 시작하지 않습니다."))return;
+          const id=crypto.randomUUID();
+          await space.request("taskCopy",{id,title:item.title,version:item.version,files});
+          await init(true);
+          await detail(tasks.find(t=>t.id===id));
+        },
+        onFix:value=>{fix=value;}
+      });
+    }finally{
+      body.inert=false;
+      body.removeAttribute("aria-busy");
+    }
   }
 }

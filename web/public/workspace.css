@@ -256,3 +256,6 @@ body[data-studio=video] #openSpace {display:none}
 #pullDelta .pullTools {margin-top:14px}
 #pullDelta .pickChange {color:var(--text)}
 @media(max-width:480px){#pullReview{padding:12px}.pullTools button{width:100%}}
+
+.cloudBody[inert] button,.cloudBody[inert] input {opacity:.5}
+.cloudPanel:has(.cloudBody[inert]) {cursor:progress}

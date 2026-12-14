@@ -4,6 +4,11 @@ module.exports=async function checkPullFlow(page,finish){
   const start="a".repeat(40),first="b".repeat(40),last="c".repeat(40);
   const repo="demo/example";
   let tip=first,branch,created=0,updates=0,checked="";
+  // Make the interval between rendering the detail and restoring its file selection observable.
+  await page.route("**/space/account",async route=>{
+    if(route.request().postDataJSON().action==="checkStatus")await new Promise(resolve=>setTimeout(resolve,400));
+    await route.fallback();
+  });
   await page.route("https://api.github.com/**",async route=>{
     const r=route.request(),url=new URL(r.url()),p=url.pathname.replace("/repos/"+repo,"");
     const send=json=>route.fulfill({json});
