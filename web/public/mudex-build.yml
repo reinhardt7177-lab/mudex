@@ -21,7 +21,7 @@ jobs:
         shell: bash
         run: |
           python3 - <<'PY'
-          import base64, json, os, pathlib, re, subprocess, tempfile, urllib.request
+          import base64, json, os, pathlib, re, subprocess, tempfile, time, urllib.request, uuid
           Path = pathlib.Path
           endpoint, ticket = os.environ["ENDPOINT"], os.environ["TICKET"]
           assert re.fullmatch(r"https://mudex\.mumuworld\.com/build-agent/[a-f0-9]{64}/[a-f0-9]{48}", endpoint)
@@ -34,7 +34,41 @@ jobs:
               req = urllib.request.Request(endpoint, data, {"Authorization":"Bearer "+ticket, "Content-Type":"application/json"})
               with urllib.request.build_opener(NoRedirect()).open(req, timeout=45) as res:
                   return json.load(res)
-          def build(root, files):
+          def isolated(root, command, timeout, report, install=False, readonly=False):
+              name = "mudex-job-" + uuid.uuid4().hex
+              args = ["docker","run","--rm","--name",name,"--user",str(os.getuid())+":"+str(os.getgid()),
+                      "--cap-drop=ALL","--security-opt=no-new-privileges","--pids-limit=300","--memory=4g","--memory-swap=4g","--cpus=2",
+                      "--read-only","--tmpfs","/tmp:rw,exec,nosuid,nodev,size=2g,mode=1777","-e","HOME=/tmp",
+                      "-e","NEXT_TELEMETRY_DISABLED=1","-e","CI=1","-v",str(root)+":/app"+(":ro" if readonly else ""),"-w","/app"]
+              if not install:
+                  args.append("--network=none")
+              args += ["node:22-bookworm-slim"] + command
+              deadline = time.monotonic()+timeout
+              # Untrusted stdout is never interpreted as runner commands or sent to the vault.
+              process = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+              try:
+                  while True:
+                      left = deadline-time.monotonic()
+                      if left<=0:
+                          raise subprocess.TimeoutExpired(args,timeout)
+                      try:
+                          status = process.wait(timeout=min(10,left))
+                      except subprocess.TimeoutExpired:
+                          if time.monotonic()>=deadline:
+                              raise
+                          if report({"heartbeat":True}).get("stop"):
+                              raise InterruptedError("Stopped by project owner")
+                          continue
+                      if status:
+                          raise subprocess.CalledProcessError(status,args)
+                      break
+              finally:
+                  if process.poll() is None:
+                      process.kill()
+                      process.wait(timeout=10)
+                  if process.returncode:
+                      subprocess.run(["docker","rm","-fv",name],timeout=15,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+          def build(root, files, report):
               for f in files:
                   target = root / f["path"]
                   if not target.resolve().is_relative_to(root) or any(p.startswith(".") for p in Path(f["path"]).parts):
@@ -60,20 +94,19 @@ jobs:
                   (root/"next.config.mjs").write_text(config)
               elif "vite" not in dependencies:
                   raise ValueError("Expected Vite or Next.js")
-              base = ["docker","run","--rm","--user",str(os.getuid())+":"+str(os.getgid()),
-                      "--cap-drop=ALL","--security-opt=no-new-privileges","--pids-limit=300","--memory=4g","--cpus=2",
-                      "--read-only","--tmpfs","/tmp:rw,nosuid,size=1g","-e","HOME=/tmp",
-                      "-e","NEXT_TELEMETRY_DISABLED=1","-e","CI=1","-v",str(root)+":/app","-w","/app"]
-              image = ["node:22-bookworm-slim"]
               install = "ci" if (root/"package-lock.json").exists() else "install"
-              # Never print untrusted stdout or project data as runner commands.
-              def run(argv, timeout):
-                  subprocess.run(argv, check=True, timeout=timeout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
               print("Installing dependencies",flush=True)
-              run(base+image+["npm",install,"--ignore-scripts","--no-audit","--no-fund"], 260)
+              isolated(root,["npm",install,"--ignore-scripts","--no-audit","--no-fund"],200,report,install=True)
+              tests = "skipped"
+              if package.get("scripts",{}).get("test"):
+                  report({"stage":"test"})
+                  print("Testing a disposable offline copy",flush=True)
+                  isolated(root,["sh","-ec","cp -a /app/. /tmp/check && cd /tmp/check && npm test"],120,report,readonly=True)
+                  tests = "passed"
+              report({"stage":"build","tests":tests})
               print("Building without network access",flush=True)
               cmd = ["./node_modules/.bin/next","build","--webpack"] if nextjs else ["./node_modules/.bin/vite","build","--base=/__mudex__/"]
-              run(base+["--network=none"]+image+cmd, 320)
+              isolated(root,cmd,250,report)
               out = root/("out" if nextjs else "dist")
               if out.is_symlink() or not out.is_dir(): raise ValueError("Missing output")
               result = []
@@ -89,7 +122,8 @@ jobs:
           source = transfer()
           try:
               with tempfile.TemporaryDirectory() as tmp:
-                  transfer({"files":build(Path(tmp),source["files"])})
+                  files = build(Path(tmp),source["files"],transfer)
+              transfer({"files":files})
           except Exception:
               transfer({"error":True})
               raise

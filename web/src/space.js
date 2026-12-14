@@ -1,3 +1,4 @@
+import {usage,reserve,finish,runView,advance} from "./runs.js";
 import {PersonalTasks} from "./personal.js";
 import {DEFAULT_MODEL} from "../public/models.js";
 import {sourcePath,siteType} from "../public/site-paths.js";
@@ -109,7 +110,7 @@ export class WorkspaceVault {
     }
     if(route==="out")return this.serve(url,token,rest);
     const secret=route==="build-agent"?await hash(req.headers.get("authorization")||""):null;
-    return this.store.transactionSync(()=>route==="build-agent"?this.runner(token,secret,input):this.account(bucket,input));
+    return this.store.transactionSync(()=>route==="build-agent"?this.runner(token,secret,input):this.account(bucket,input,Number(req.headers.get("X-Ends"))));
   }
   serve(url,token,rest){
     const p=this.projects().find(p=>p.live===token || (p.temp===token&&Date.now()<p.until));
@@ -142,24 +143,34 @@ export class WorkspaceVault {
   }
   runner(id,secret,input){
     const p=this.get(id);
-    if(!p?.ticketHash||p.ticketHash!==secret||Date.now()>p.deadline)return fail(403,"빌드 권한이 만료됐습니다.");
-    if(!input)return json({files:this.files(p.id,"source")});
-    if(input.error){
-      p.error="빌드 실패 · GitHub Actions 실행 기록을 확인하세요.";
+    if(!p?.ticketHash||p.ticketHash!==secret||Date.now()>=p.deadline)return fail(403,"실행 권한이 만료됐습니다.");
+    const owner=this.get("owner");
+    if(!p.run)return fail(409,"기존 빌드입니다. 새 실행 환경으로 다시 시작하세요.");
+    const stopping=p.run.state==="stopping";
+    if(input?.heartbeat===true)return json({stop:stopping});
+    if(input?.error===true){
+      finish(owner,p,stopping?"cancelled":"failed");
+    }else if(stopping){
+      return fail(409,"중지 요청이 접수되었습니다.");
+    }else if(!input||input.stage){
+      if(!advance(p.run,input))return fail(409,"실행 순서가 맞지 않습니다.");
+      this.set(p);
+      return json(input?{ok:true}:{files:this.files(p.id,"source")});
     }else{
+      if(p.run.stage!=="build")return fail(409,"테스트 결과를 먼저 확인하세요.");
       if(!validate(input.files,true)||!input.files.some(f=>f.path==="index.html"))return fail(400,"빌드 출력 파일이 올바르지 않습니다.");
       this.put(id,"preview",input.files);
       delete p.temp;delete p.until;p.built=p.rev;
+      finish(owner,p,"done");
     }
-    delete p.ticketHash;delete p.deadline;
-    this.set(p);
+    this.set(owner);this.set(p);
     return json({ok:true});
   }
-  account(bucket,a){
+  account(bucket,a,end){
     const owner=this.get("owner");
     const link=t=>host+"/out/"+bucket+"/"+t+"/";
     const view=p=>({id:p.id,name:p.name,rev:p.rev,updated:p.updated,paths:p.paths,built:p.built===p.rev,
-      building:!!p.ticketHash&&p.deadline>Date.now(),error:p.ticketHash&&p.deadline<=Date.now()?"빌드 시간이 초과됐습니다.":p.error,
+      run:runView(p),building:!!p.ticketHash&&p.deadline>Date.now(),error:p.ticketHash&&p.deadline<=Date.now()?"빌드 시간이 초과됐습니다.":p.error,
       preview:p.temp&&Date.now()<p.until?link(p.temp):null,until:p.until,url:p.live?link(p.live):null,published:p.published});
     const name=String(a.name||"").trim().slice(0,60);
     if(a.action==="create"){
@@ -167,7 +178,7 @@ export class WorkspaceVault {
       this.set({id:"owner",name});return json({name,projects:[]});
     }
     if(!owner)return missing();
-    if(a.action==="list")return json({name:owner.name,projects:this.projects().map(view).sort((a,b)=>b.updated-a.updated)});
+    if(a.action==="list")return json({name:owner.name,usage:usage(owner),projects:this.projects().map(view).sort((a,b)=>b.updated-a.updated)});
     if(a.id!=null&&!/^[a-f0-9]{48}$/.test(a.id))return missing();
     let p=a.id?this.get(a.id):null;
     if(a.action==="save"&&!a.id){
@@ -191,18 +202,22 @@ export class WorkspaceVault {
       return json({ok:true});
     }
     if(a.action==="save"){
+      if(p.ticketHash&&p.deadline>Date.now())return fail(409,"실행이 끝난 뒤 저장하거나 별도 프로젝트로 저장하세요.");
       if(!name||!validate(a.files))return fail(400,"지원하는 파일을 1~160개 선택하세요.");
       this.put(p.id,"source",a.files);
       this.put(p.id,"preview",[]);
       p={id:p.id,name,rev:p.rev+1,updated:Date.now(),paths:a.files.map(f=>f.path),live:p.live,published:p.published};
     }else if(a.action==="build"){
-      if(p.ticketHash&&p.deadline>Date.now())return fail(409,"이미 빌드 중입니다.");
-      if(!p.paths.includes("package.json")||!/^[a-f0-9]{64}$/.test(a.ticketHash||""))return fail(400,"빌드 설정을 확인하세요.");
-      p.ticketHash=a.ticketHash;p.deadline=Date.now()+15*60000;delete p.error;
-      this.set(p);
+      if(this.projects().some(x=>x.ticketHash&&x.deadline>Date.now()))return fail(409,"이미 실행 중인 프로젝트가 있습니다.");
+      const problem=reserve(owner,p,a.ticketHash,nonce(),end);
+      if(problem)return fail(...problem);
+      this.set(owner);this.set(p);
       return json({project:view(p),endpoint:app+"/build-agent/"+bucket+"/"+p.id});
     }else if(a.action==="cancel"){
-      delete p.ticketHash;delete p.deadline;delete p.error;
+      if(!p.ticketHash||a.runId!==p.run?.id)return fail(409,"실행 상태가 변경됐습니다. 상태를 확인하세요.");
+      if(!p.run||p.run.stage==="queued"||p.deadline<=Date.now())finish(owner,p,"cancelled");
+      else p.run.state="stopping";
+      this.set(owner);
     }else if(a.action==="preview"||a.action==="deploy"){
       const built=p.paths.includes("package.json");
       if(built&&p.built!==p.rev)return fail(409,"현재 버전을 먼저 빌드하세요.");

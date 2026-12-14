@@ -114,7 +114,7 @@ export function setupSpace({state,saveProject,esc,icon}){
     <p>최대 160개 · 인코딩 후 8MB · 인증 정보와 개인정보는 선택하지 마세요.</p>
     <div class="cloudActions">${linked?'<button id="saveAsSpace">별도 저장</button>':""}<button id="pushSpace" class="solid" ${!files.length||stale?"disabled":""}>${linked?"새 버전 저장":"보관함에 저장"}</button></div>`:'<p>코딩 프로젝트를 열면 이곳에서 저장할 수 있습니다.</p>'}
     <hr><h3>내 프로젝트 <small>${account.projects.length} / 10</small></h3>
-    ${account.projects.map(p=>`<button class="remoteJob" data-space-id="${p.id}"><span>${esc(p.name)}<small>v${p.rev} · ${p.paths.length}개 · ${new Date(p.updated).toLocaleDateString("ko-KR")}</small></span><b>${p.building?"빌드 중":p.url?"배포 중":p.preview?"미리보기":"비공개"} ›</b></button>`).join("")||"<p>아직 저장한 프로젝트가 없습니다.</p>"}`;
+    ${account.projects.map(p=>`<button class="remoteJob" data-space-id="${p.id}"><span>${esc(p.name)}<small>v${p.rev} · ${p.paths.length}개 · ${new Date(p.updated).toLocaleDateString("ko-KR")}</small></span><b>${p.building?"실행 중":p.url?"배포 중":p.preview?"미리보기":"비공개"} ›</b></button>`).join("")||"<p>아직 저장한 프로젝트가 없습니다.</p>"}`;
     panel.scrollTop=0;
     action("#accountTasks",()=>{dialog.close();document.querySelector("#openCloud").click();});
     action("#refreshSpaces",()=>refresh());
@@ -157,32 +157,68 @@ export function setupSpace({state,saveProject,esc,icon}){
     timer=setTimeout(verify,30000);
     await mountPreview(frame,null,"index.html",message=>{if(frame.isConnected)status.textContent="실행 확인 필요 · "+message;},{document:html,test:true});
   }
+  function runPanel(p){
+    const {run}=p, usage=account.usage;
+    const steps=["queued","install","test","build"];
+    const names=["대기","설치","테스트","빌드"];
+    const current=steps.indexOf(run?.stage);
+    const state=run?.state;
+    const elapsed=run?Math.max(0,Math.round(((run.ended||Date.now())-run.started)/1000)):0;
+    const label={running:current===0?"실행 대기":names[current]+" 중",stopping:"중지 중",done:"실행 완료",
+      failed:names[current]+" 실패",cancelled:"중지됨",expired:"시간 초과"}[state]||"실행 전";
+    const line=names.map((name,i)=>{
+      const skipped=i===2&&run?.tests==="skipped";
+      const done=i<current||state==="done";
+      const result=skipped?"skip":done?"ok":i!==current?"wait":state;
+      const mark=({ok:"✓",skip:"–",failed:"!",cancelled:"×",expired:"!"})[result]||i+1;
+      return `<li class="${result}"><b>${mark}</b>${name}${skipped?" 생략":""}</li>`;
+    }).join("");
+    const note={
+      install:"package.json과 잠금 파일, npm 의존성을 확인하세요.",
+      test:"npm test가 실패했습니다. 테스트를 수정하고 다시 실행하세요.",
+      build:"로컬 빌드와 정적 출력 경로, 파일 크기를 확인하세요."
+    };
+    return `<section class="runBox" aria-label="격리 실행">
+      <div class="runTop"><strong id="runState" role="status" class="${state==="failed"?"attention":""}">${label}</strong>
+        <small>${run?elapsed+"초 · ":""}GitHub Actions</small></div>
+      <ol class="pipeline">${line}</ol>
+      ${state==="failed"?'<p class="attention">'+note[run.stage]+'</p>':""}
+      ${run?.tests==="skipped"?"<p>test 스크립트가 없어 테스트를 건너뛰었습니다.</p>":""}
+      ${p.built&&state&&state!=="done"?"<p>마지막으로 성공한 빌드가 미리보기와 배포에 사용됩니다.</p>":""}
+      <div id="runUsage">최근 24시간 · ${usage.remaining} / ${usage.limit}회 남음</div>
+      ${usage.resetAt?"<p>"+new Date(usage.resetAt).toLocaleString("ko-KR")+"부터 다시 실행할 수 있습니다.</p>":""}
+      ${usage.activeUntil&&!p.building?"<p>다른 실행이 끝나면 상태 확인을 눌러 주세요.</p>":""}
+      </section>`;
+  }
   function detail(p){
     leavePreview();
     const {id,rev}=p;
     const built=p.paths.includes("package.json");
+    const locked=built&&!p.built?"disabled":"";
     const link=(name,url)=>`<a id="${name}" target="_blank" rel="noreferrer" href="${esc(url)}">${name==="liveLink"?"배포 사이트 열기":"미리보기 열기"} ↗</a><button id="copy${name}">주소 복사</button>`;
     panel.innerHTML=`<div class="spaceBar"><button id="spaceBack">‹ 보관함</button><button id="reloadSpace">상태 확인</button></div>
       <h2>${esc(p.name)}</h2><p>v${rev} · ${new Date(p.updated).toLocaleString("ko-KR")} · ${built?"React / Next.js":"정적 웹앱"}</p>
       <details><summary>저장된 파일 · ${p.paths.length}개</summary><pre>${p.paths.map(esc).join("\n")}</pre></details>
-      <div class="cloudActions"><button class="solid" id="privateSpace" ${built&&!p.built?"disabled":""}>나만 미리보기</button><button id="pullSpace">이 기기에 사본 열기</button></div>
+      ${built?runPanel(p):""}
+      <div class="cloudActions"><button class="solid" id="privateSpace" ${locked}>나만 미리보기</button><button id="pullSpace">이 기기에 사본 열기</button></div>
       <p>외부 링크를 만들지 않고 저장한 파일로 실행합니다. 외부 스크립트와 통신은 제한됩니다.</p>
-      ${built?`<hr><h3>격리 빌드</h3><p>비공개 GitHub 저장소의 Actions에서 Vite 또는 Next.js를 정적 파일로 빌드합니다. 서버 기능은 지원하지 않습니다. 실행 비용이 발생할 수 있습니다.</p>
-      ${p.building?'<p>빌드 중 · 완료 후 나만 미리보기로 확인하세요.</p><button id="cancelBuild">결과 수신 중단</button>':`<details ${!p.built?"open":""}><summary>GitHub 실행 환경</summary>
-      <p>초기 커밋이 있는 전용 비공개 저장소를 사용하세요. 토큰은 이 탭에서 GitHub에만 전달합니다. 최초 설정에는 Contents와 Workflows 쓰기, 이후에는 Contents 읽기와 Actions 쓰기가 필요합니다.</p>
+      ${built?`<hr><h3>프로젝트 격리 실행</h3>
+      <p>동시 1건 · 최대 12분 · CPU 2개 · 메모리 4GB<br>설치 후 네트워크를 끕니다. test 스크립트가 있으면 npm test를 거쳐 정적 빌드를 실행합니다. GitHub Actions 비용이 발생할 수 있습니다.</p>
+      ${p.building?`<button id="cancelBuild" ${p.run?.state==="stopping"?"disabled":""}>실행 중지</button>`:`<details ${!p.built?"open":""}><summary>GitHub 실행 환경</summary>
+      <p>초기 커밋이 있는 전용 비공개 저장소를 사용하세요. 최초 설정에는 Contents와 Workflows 쓰기, 실행에는 Contents 읽기와 Actions 쓰기가 필요합니다.</p>
       <label>전용 저장소<input id="buildRepo" value="${esc(repo)}" placeholder="소유자/저장소"></label>
       <label>GitHub 토큰<input type="password" autocomplete="off" id="buildToken" placeholder="${token?"이 탭에 연결됨":"github_pat_…"}"></label>
-      <div class="cloudActions"><a href="/mudex-build.yml" target="_blank" rel="noreferrer">워크플로 보기</a><button id="buildSpace">빌드 시작</button></div></details>`}
+      <div class="cloudActions"><a href="/mudex-build.yml" target="_blank" rel="noreferrer">워크플로 보기</a><button id="buildSpace" class="solid" ${account.usage.activeUntil||!account.usage.remaining?"disabled":""}>격리 실행</button></div></details>`}
       ${repo?`<a href="https://github.com/${esc(repo)}/actions" target="_blank" rel="noreferrer">Actions 기록 ↗</a>`:""}
       ${p.error?`<p class="attention">${esc(p.error)}</p>`:""}`:""}
       <hr><h3>24시간 링크 공유</h3>
       <p>${p.preview?new Date(p.until).toLocaleString("ko-KR")+"까지 · ":""}주소를 아는 사람은 누구나 볼 수 있습니다.</p>
-      <div class="cloudActions">${p.preview?link("previewLink",p.preview)+'<button id="revokePreview">링크 닫기</button>':'<button id="makePreview">공유 링크 만들기</button>'}</div>
+      <div class="cloudActions">${p.preview?link("previewLink",p.preview)+'<button id="revokePreview">링크 닫기</button>':'<button id="makePreview" '+locked+'>공유 링크 만들기</button>'}</div>
       <hr><h3>공개 배포 ${p.url?"· v"+p.published:""}</h3>
       <p>배포를 중단할 때까지 같은 주소를 사용합니다. ${built?"빌드한 정적 결과만 공개합니다.":"공개할 파일을 먼저 확인하세요."}</p>
       ${!built?`<details><summary>공개 대상 파일</summary><pre>${p.paths.filter(path=>siteType(path)).map(esc).join("\n")}</pre></details>`:""}
       <div class="cloudActions">${p.url?link("liveLink",p.url)+'<button id="stopSpace">배포 중단</button>':""}
-      <button class="solid" id="releaseSpace">v${rev} 배포</button></div>
+      <button class="solid" id="releaseSpace" ${locked}>v${rev} 배포</button></div>
       <hr><button class="danger" id="deleteSpace">보관함에서 삭제</button>`;
     panel.scrollTop=0;
     const run=async name=>{await request(name,{id,rev});await refresh(id);};
@@ -202,23 +238,26 @@ export function setupSpace({state,saveProject,esc,icon}){
     action("#deleteSpace",async()=>{if(confirm("클라우드 소스와 링크를 모두 삭제할까요? 이 기기의 파일은 유지됩니다.")){await request("delete",{id,rev});await refresh();}});
     action("#copypreviewLink",async()=>{await navigator.clipboard.writeText(p.preview);status.textContent="주소를 복사했습니다.";});
     action("#copyliveLink",async()=>{await navigator.clipboard.writeText(p.url);status.textContent="주소를 복사했습니다.";});
-    action("#cancelBuild",()=>{if(confirm("빌드 결과 수신을 중단할까요? 실행 중인 Actions는 GitHub에서 중지하세요."))return run("cancel");});
+    action("#cancelBuild",async()=>{
+      if(!confirm("실행을 중지할까요? 이미 사용한 실행 횟수와 Actions 시간은 복구되지 않습니다."))return;
+      await request("cancel",{id,rev,runId:p.run?.id});await refresh(id);
+    });
     action("#buildSpace",async()=>{
       const credential=$("#buildToken").value.trim()||token;
       const client=await buildClient($("#buildRepo").value,credential);
       if(!client.exists){
-        if(!confirm(client.repo+"의 "+client.branch+" 브랜치에 .github/workflows/mudex-build.yml 파일을 새 커밋으로 추가할까요? 기존 워크플로가 실행될 수 있습니다."))return;
+        if(!confirm(client.repo+"의 "+client.branch+" 브랜치에 .github/workflows/mudex-run-v2.yml 파일을 새 커밋으로 추가할까요? 기존 워크플로가 실행될 수 있습니다."))return;
         await client.install();
       }
       repo=client.repo;token=credential;
-      if(!confirm(repo+" Actions에 v"+rev+" 전체 소스의 15분 접근 권한을 주고 빌드할까요? 빌드 결과는 공유 전까지 비공개입니다."))return;
+      if(!confirm(repo+" Actions에 v"+rev+" 소스를 전달해 격리 실행할까요? test 스크립트가 있으면 실행 후 빌드합니다. 실행 한도 1회를 사용하며 GitHub 비용이 발생할 수 있습니다."))return;
       const ticket=secret();
       const result=await request("build",{id,rev,ticketHash:await digest("Bearer "+ticket)});
       try{await client.dispatch(result.endpoint,ticket);}
-      catch(e){await request("cancel",{id,rev});throw Error(e.message+" 워크플로 등록 직후라면 잠시 후 다시 시작하세요.");}
+      catch(e){await request("cancel",{id,rev,runId:result.project.run.id});await refresh(id);throw Error(e.message+" 워크플로 등록 직후라면 잠시 후 다시 시작하세요.");}
       await refresh(id);
     });
-    if(p.building)timer=setTimeout(()=>{if(dialog.open&&!busy)$("#reloadSpace")?.click();},12000);
+    if(p.building)timer=setTimeout(()=>{if(dialog.open&&!busy)$("#reloadSpace")?.click();},8000);
   }
   return {
     get name(){return key&&identity===settings.code?account?.name:null;},

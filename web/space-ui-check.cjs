@@ -150,8 +150,60 @@ async function main() {
     await page.click("#openCloud");
     await page.getByText("개인 키 로그인",{exact:true}).waitFor();
     assert.equal(await page.locator("[data-task]").count(),0);
+    await page.click("#closeCloud");
+    const projectData={action:"save",name:"Quiz Lab",files:[{path:"package.json",data:btoa('{"scripts":{"test":"node check.cjs"}}')}]};
+    const saved=await spaceRequest(new Request(prod+"/space/account",{method:"POST",headers:{origin:prod,Authorization:"Bearer test","X-Mudex-Key":key},body:JSON.stringify(projectData)}),env);
+    const {project:lab}=await saved.json();
+    let agent;
+    await page.route("https://api.github.com/**",async route=>{
+      const req=route.request();
+      if(req.method()==="OPTIONS")return route.fulfill({status:204});
+      if(req.url().endsWith("/org/runner"))return route.fulfill({json:{private:true,default_branch:"main"}});
+      if(req.method()==="GET")return route.fulfill({status:404});
+      assert(req.url().includes("mudex-run-v2.yml"));
+      if(req.method()==="POST"){
+        const {endpoint,ticket}=req.postDataJSON().inputs;
+        agent=data=>spaceRequest(new Request(endpoint,{method:data?"POST":"GET",headers:{Authorization:"Bearer "+ticket},body:data&&JSON.stringify(data)}),env);
+      }
+      return route.fulfill({status:204});
+    });
+    await page.click("#openSpace");
+    await page.fill("#accountKey",key);await page.click("#loginAccount");
+    const labButton='[data-space-id="'+lab.id+'"]';
+    await page.click(labButton);
+    await page.waitForSelector("#runState",{timeout:2400});
+    assert(await page.isDisabled("#privateSpace"));
+    await page.fill("#buildRepo","org/runner");
+    await page.fill("#buildToken","example-only");
+    await page.click("#buildSpace");
+    await page.waitForSelector("#cancelBuild",{timeout:4000});
+    assert.equal((await agent()).status,200);
+    assert.equal((await agent({stage:"test"})).status,200);
+    await page.click("#reloadSpace");
+    await page.getByText("테스트 중",{exact:true}).waitFor();
+    await page.screenshot({path:path.join(require("os").tmpdir(),"mudex-running.png")});
+    await page.click("#cancelBuild");
+    await page.getByText("중지 중",{exact:true}).waitFor();
+    assert((await (await agent({heartbeat:true})).json()).stop);
+    await agent({error:true});
+    await page.click("#reloadSpace");await page.getByText("중지됨",{exact:true}).waitFor();
+    await page.click("#buildSpace");
+    await page.waitForSelector("#cancelBuild");
+    await agent();
+    await agent({stage:"test"});
+    await agent({stage:"build",tests:"passed"});
+    assert.equal((await agent({files:[{path:"index.html",data:btoa('<h1>Private build</h1>')}]})).status,200);
+    await second.click("#maxBtn");
+    await second.click("#showSide");await second.click("#openSpace");await second.click(labButton);
+    await second.getByText("실행 완료",{exact:true}).waitFor();
+    assert.match(await second.innerText("#runUsage"),/8/);
+    assert.equal(await second.locator("#previewLink").count(),0);
+    assert(await second.locator(".spacePanel .cloudBody").evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await second.screenshot({path:path.join(require("os").tmpdir(),"mudex-executed.png")});
+    await second.click("#privateSpace");
+    await second.frameLocator("#privateFrame").getByText("Private build").waitFor();
     assert.deepEqual(errors,[]);
-    console.log("Space UI private preview, cross-device history, deletion, logout, restore and publication passed");
+    console.log("Space UI private preview, cross-device history, deletion, logout, restore, isolated run cancellation and private build passed");
   } finally { await browser.close(); }
 }
 main().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>server.close());

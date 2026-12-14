@@ -1,10 +1,37 @@
 # Execute the exact container commands shipped in the user-dispatched workflow on GitHub's Linux runner.
 from pathlib import Path
-import textwrap, os, json, tempfile, base64
+import textwrap, os, json, tempfile, base64, subprocess, shutil
 job = (Path(__file__).parent/"public/mudex-build.yml").read_text()
 script = textwrap.dedent(job.split("python3 - <<'PY'\n")[1].split("# Start job")[0])
 os.environ.update(ENDPOINT="https://mudex.mumuworld.com/build-agent/"+"a"*64+"/"+"b"*48,TICKET="c"*64)
 exec(compile(script,"build-step","exec"))
+def fileset(files):
+    return [{"path":p,"data":base64.b64encode(s.encode()).decode()} for p,s in files.items()]
+
+def containers():
+    return subprocess.check_output(["docker","ps","-aq","--filter","name=mudex-job-"]).strip()
+
+# A failing npm test must block the build. All temporary sources must be removed.
+bad = fileset({"package.json":json.dumps({"dependencies":{"vite":"7"},"scripts":{"test":"node fail.js"}}),
+               "fail.js":"process.exit(1)", "index.html":"Not for preview"})
+events=[]
+def report(data):
+    events.append(data)
+    return {"stop":False}
+if not shutil.which("docker"):
+    import inspect
+    assert "report" in inspect.signature(build).parameters
+    if os.environ.get("GITHUB_ACTIONS"):raise RuntimeError("Docker required")
+    print("Docker unavailable locally. Container integration runs on Linux CI.")
+    raise SystemExit(0)
+try:
+    with tempfile.TemporaryDirectory() as tmp:
+        build(Path(tmp),bad,report)
+    raise AssertionError("accepted failed test")
+except subprocess.CalledProcessError:
+    assert not Path(tmp).exists() and not containers()
+    assert [e["stage"] for e in events if "stage" in e]==["test"]
+print("Failure blocks export and cleans up",flush=True)
 samples = [
   ("vite", {"vite":"7"}, {"index.html":'<div id="app"></div><script type="module" src="./app.jsx"></script>',
     "app.jsx":'import React from "react";import {createRoot} from "react-dom/client";createRoot(document.getElementById("app")).render(<div>MudexVite</div>)'}),
@@ -12,9 +39,22 @@ samples = [
 ]
 for name,deps,files in samples:
     print("Testing",name,flush=True)
-    files["package.json"]=json.dumps({"private":True,"dependencies":{"react":"19","react-dom":"19",**deps}})
+    scripts={}
+    if name=="vite":
+        scripts={"test":"node test.cjs"}
+        files["test.cjs"]="""
+const fs=require("node:fs"),assert=require("node:assert/strict");
+assert(!process.env.TICKET && !process.env.GITHUB_TOKEN);
+assert.equal(require("node:os").networkInterfaces().eth0,undefined);
+fs.writeFileSync("index.html","TEST CHANGED SOURCE");
+"""
+    files["package.json"]=json.dumps({"private":True,"dependencies":{"react":"19","react-dom":"19",**deps},"scripts":scripts})
+    events.clear()
     with tempfile.TemporaryDirectory() as tmp:
-        result=build(Path(tmp),[{"path":p,"data":base64.b64encode(s.encode()).decode()} for p,s in files.items()])
+        result=build(Path(tmp),fileset(files),report)
+        expected="passed" if name=="vite" else "skipped"
+        assert [e for e in events if e.get("stage")=="build"]==[{"stage":"build","tests":expected}]
+        assert not containers()
         html=base64.b64decode(next(f["data"] for f in result if f["path"]=="index.html"))
         assert b"/__mudex__/" in html
         if name=="next":assert b"MudexNext" in html
@@ -23,4 +63,23 @@ for name,deps,files in samples:
         subprocess.run(["node","--input-type=module","-e","""import {siteType} from './web/public/site-paths.js';
 import fs from 'node:fs';
 for(const f of JSON.parse(fs.readFileSync('export-test.json')))if(!siteType(f.path,true))throw Error(f.path);"""],check=True)
+        if os.environ.get("RUNNER_TEMP"):
+            pw=Path(os.environ["RUNNER_TEMP"])/"test/node_modules/playwright"
+            subprocess.run(["node","web/build-preview-check.cjs",str(pw),shutil.which("google-chrome"),"export-test.json",
+                            "MudexNext" if name=="next" else "MudexVite"],check=True)
         Path("export-test.json").unlink()
+    assert not Path(tmp).exists()
+
+with tempfile.TemporaryDirectory() as tmp:
+    try:
+        isolated(Path(tmp),["node","-e","setTimeout(()=>{},60000)"],3,report)
+        raise AssertionError("timeout did not stop the job")
+    except subprocess.TimeoutExpired:
+        assert not containers()
+    try:
+        isolated(Path(tmp),["node","-e","setTimeout(()=>{},60000)"],25,lambda _:{"stop":True})
+        raise AssertionError("cancel did not stop the job")
+    except InterruptedError:
+        assert not containers()
+assert not Path(tmp).exists()
+print("Timeout and cancellation cleaned up",flush=True)

@@ -11,7 +11,7 @@ export async function buildClient(name,token,request=fetch){
   }
   const info=await api("");
   if(!info.private||info.archived||info.fork||!info.default_branch)throw Error("초기 커밋이 있는 독립 비공개 저장소를 지정하세요.");
-  const branch=info.default_branch,path="/contents/.github/workflows/mudex-build.yml";
+  const branch=info.default_branch,path="/contents/.github/workflows/mudex-run-v2.yml";
   const template=await request("/mudex-build.yml",{cache:"no-store"});
   if(!template.ok)throw Error("빌드 설정을 불러오지 못했습니다.");
   const code=(await template.text()).replaceAll("\r\n","\n");
@@ -20,5 +20,5 @@ export async function buildClient(name,token,request=fetch){
   if(existing && atob(existing.content).replaceAll("\r\n","\n")!==code)throw Error("같은 이름의 워크플로가 다릅니다. 덮어쓰지 않았습니다.");
   return {repo,branch,exists:!!existing,
     install:()=>api(path,"PUT",{branch,message:"Configure isolated Mudex builds",content:btoa(code)}),
-    dispatch:(endpoint,ticket)=>api("/actions/workflows/mudex-build.yml/dispatches","POST",{ref:branch,inputs:{endpoint,ticket}})};
+    dispatch:(endpoint,ticket)=>api("/actions/workflows/mudex-run-v2.yml/dispatches","POST",{ref:branch,inputs:{endpoint,ticket}})};
 }
