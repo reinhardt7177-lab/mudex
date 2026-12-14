@@ -1,3 +1,5 @@
+import {spaceRequest} from "./space.js";
+export {WorkspaceVault} from "./space.js";
 import { cloudRequest } from "./cloud.js";
 export { CloudJob } from "./cloud.js";
 // 무덱스 웹판 워커: 정적 화면을 내주고, 브라우저 직접 호출을 막는 MCP 서버만 넘겨준다(/proxy).
@@ -23,6 +25,7 @@ async function proxy(req) {
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
+    if (/^\/(space|out|build-agent)\//.test(url.pathname))return spaceRequest(req,env);
     if (url.pathname.startsWith("/cloud/")) return cloudRequest(req, env);
     if (url.pathname === "/proxy") {
       // 같은 사이트(무덱스 화면)에서 온 요청만 넘긴다

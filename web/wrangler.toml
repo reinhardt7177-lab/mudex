@@ -1,5 +1,7 @@
 name = "mudex-web"
 main = "src/worker.js"
+workers_dev = true
+preview_urls = false
 compatibility_date = "2026-10-01"
 routes = [
   { pattern = "mudex.mumuworld.com", custom_domain = true }
@@ -8,7 +10,7 @@ routes = [
 [assets]
 directory = "./public"
 binding = "ASSETS"
-run_worker_first = ["/proxy", "/sw.js", "/cloud/*"]
+run_worker_first = ["/proxy", "/sw.js", "/cloud/*", "/space/*", "/out/*", "/build-agent/*"]
 
 [[durable_objects.bindings]]
 name = "TASKS"
@@ -17,3 +19,11 @@ class_name = "CloudJob"
 [[migrations]]
 tag = "mudex-tasks-v1"
 new_sqlite_classes = ["CloudJob"]
+
+[[durable_objects.bindings]]
+name = "VAULT"
+class_name = "WorkspaceVault"
+
+[[migrations]]
+tag = "mudex-spaces-v1"
+new_sqlite_classes = ["WorkspaceVault"]

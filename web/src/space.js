@@ -1,0 +1,188 @@
+import {sourcePath,siteType} from "../public/site-paths.js";
+
+const app="https://mudex.mumuworld.com";
+const host="https://mudex-web.reinhardt7177.workers.dev";
+const relay="https://nqspbiprvsbjluqpjvpo.supabase.co/functions/v1/mudex-relay/status";
+const json=(data,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
+const fail=(status,error)=>json({error},status);
+const missing=()=>fail(404,"항목이 없거나 보관 시간이 끝났습니다.");
+const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
+const nonce=()=>hex(crypto.getRandomValues(new Uint8Array(24)));
+const hash=async value=>hex(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value))));
+const MAX=8*1024*1024;
+const day=86400000;
+async function payload(req){
+  if(Number(req.headers.get("content-length"))>MAX)throw Error("size");
+  const bytes=await req.arrayBuffer();
+  if(bytes.byteLength>MAX)throw Error("size");
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+export async function spaceRequest(req,env){
+  const u=new URL(req.url);
+  let bucket;
+  if(u.pathname==="/space/account"&&u.origin===app){
+    if(req.method!=="POST" || (req.headers.has("origin")&&req.headers.get("origin")!==app))return fail(403,"요청 출처를 확인하세요.");
+    const key=req.headers.get("X-Mudex-Key")||"",auth=req.headers.get("Authorization")||"";
+    if(!/^[0-9a-f]{64}$/.test(key)||!/^Bearer [\w-]{3,128}$/.test(auth))return fail(401,"개인 키와 연수 코드를 확인하세요.");
+    const valid=await fetch(relay,{headers:{Authorization:auth},redirect:"error"});
+    if(!valid.ok)return fail(403,"연수 코드가 만료됐거나 사용이 중단되었습니다.");
+    bucket=await hash("mudex-v1:"+key);
+  }else{
+    const match=u.pathname.match(/^\/(out|build-agent)\/([a-f0-9]{64})\/([a-f0-9]{48})(\/.*)?$/);
+    if(!match)return missing();
+    if(match[1]==="out"?(u.origin!==host||req.method!=="GET"):(u.origin!==app||!["GET","POST"].includes(req.method)))return missing();
+    bucket=match[2];
+  }
+  const headers=new Headers({"X-Bucket":bucket});
+  if(u.pathname.startsWith("/build-agent/"))headers.set("Authorization",req.headers.get("Authorization")||"");
+  const stub=env.VAULT.get(env.VAULT.idFromName(bucket));
+  return stub.fetch(new Request(req,{headers}));
+}
+
+function validate(files,built=false){
+  if(!Array.isArray(files)||!files.length||files.length>160)return false;
+  const seen=new Set();
+  for(const f of files){
+    if(!f||!(built?siteType(f.path,true):sourcePath(f.path))||seen.has(f.path.toLowerCase())||
+      typeof f.data!=="string"||f.data.length%4||/[^A-Za-z0-9+/=]/.test(f.data))return false;
+    try{atob(f.data);}catch{return false;}
+    seen.add(f.path.toLowerCase());
+  }
+  return true;
+}
+
+// A private key routes to one object. Neither that key nor the training code reaches storage.
+export class WorkspaceVault {
+  constructor(ctx){
+    this.store=ctx.storage;
+    this.sql=ctx.storage.sql;
+    this.sql.exec("CREATE TABLE IF NOT EXISTS meta (id TEXT PRIMARY KEY, data TEXT NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS parts (project TEXT, kind TEXT, path TEXT, n INTEGER, data TEXT, PRIMARY KEY(project,kind,path,n))");
+  }
+  rows(q,...args){return Array.from(this.sql.exec(q,...args));}
+  get(id){return JSON.parse(this.rows("SELECT data FROM meta WHERE id=?",id)[0]?.data||"null");}
+  set(p){this.sql.exec("INSERT OR REPLACE INTO meta VALUES (?,?)",p.id,JSON.stringify(p));}
+  projects(){return this.rows("SELECT data FROM meta WHERE id!='owner'").map(r=>JSON.parse(r.data));}
+  put(id,kind,files){
+    this.sql.exec("DELETE FROM parts WHERE project=? AND kind=?",id,kind);
+    for(const f of files)for(let n=0;n===0||n*900000<f.data.length;n++){
+      this.sql.exec("INSERT INTO parts VALUES (?,?,?,?,?)",id,kind,f.path,n,f.data.slice(n*900000,(n+1)*900000));
+    }
+  }
+  files(id,kind){
+    const files=new Map();
+    for(const row of this.rows("SELECT path,data FROM parts WHERE project=? AND kind=? ORDER BY rowid",id,kind))
+      files.set(row.path,(files.get(row.path)||"")+row.data);
+    return [...files].map(([path,data])=>({path,data}));
+  }
+  async fetch(req){
+    let input;
+    if(req.method==="POST"){
+      try{input=await payload(req);}catch{return fail(400,"요청 형식 또는 크기를 확인하세요. 인코딩 후 최대 8MB입니다.");}
+      if(!input||typeof input!=="object")return fail(400,"요청 형식을 확인하세요.");
+    }
+    const url=new URL(req.url),bucket=req.headers.get("X-Bucket");
+    const [ ,route,,token,...rest]=url.pathname.split("/");
+    if(route==="out")return this.serve(url,token,rest);
+    const secret=route==="build-agent"?await hash(req.headers.get("authorization")||""):null;
+    return this.store.transactionSync(()=>route==="build-agent"?this.runner(token,secret,input):this.account(bucket,input));
+  }
+  serve(url,token,rest){
+    const p=this.projects().find(p=>p.live===token || (p.temp===token&&Date.now()<p.until));
+    if(!p)return missing();
+    if(!rest.length)return Response.redirect(url.href.split("?")[0]+"/",302);
+    let path;
+    try{path=decodeURIComponent(rest.join("/"));}catch{return missing();}
+    if(path.endsWith("/")||!path)path+="index.html";
+    const kind=p.live===token?"live":"preview";
+    const type=siteType(path,true);
+    if(!type)return missing();
+    const rows=this.rows("SELECT data FROM parts WHERE project=? AND kind=? AND path=? ORDER BY n",p.id,kind,path);
+    if(!rows.length)return missing();
+    let bytes=Uint8Array.from(atob(rows.map(r=>r.data).join("")),c=>c.charCodeAt(0));
+    if(type.startsWith("text/")||type==="application/json"){
+      const prefix=url.pathname.split("/").slice(0,4).join("/");
+      let body=new TextDecoder().decode(bytes).replaceAll("/__mudex__",prefix);
+      if(type==="text/html")body=body.replace(/(\s(?:src|href|poster)=["'])\/(?!\/|out\/)/gi,"$1"+prefix+"/");
+      bytes=new TextEncoder().encode(body);
+    }
+    return new Response(bytes,{headers:{"Content-Type":type+(type.startsWith("text/")?"; charset=utf-8":""),
+      "Cache-Control":"no-store","Content-Security-Policy":"sandbox allow-scripts; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+      "Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","Access-Control-Allow-Origin":"*"}});
+  }
+  runner(id,secret,input){
+    const p=this.get(id);
+    if(!p?.ticketHash||p.ticketHash!==secret||Date.now()>p.deadline)return fail(403,"빌드 권한이 만료됐습니다.");
+    if(!input)return json({files:this.files(p.id,"source")});
+    if(input.error){
+      p.error="빌드 실패 · GitHub Actions 실행 기록을 확인하세요.";
+    }else{
+      if(!validate(input.files,true)||!input.files.some(f=>f.path==="index.html"))return fail(400,"빌드 출력 파일이 올바르지 않습니다.");
+      this.put(id,"preview",input.files);
+      p.temp=nonce();p.until=Date.now()+day;p.built=p.rev;
+    }
+    delete p.ticketHash;delete p.deadline;
+    this.set(p);
+    return json({ok:true});
+  }
+  account(bucket,a){
+    const owner=this.get("owner");
+    const link=t=>host+"/out/"+bucket+"/"+t+"/";
+    const view=p=>({id:p.id,name:p.name,rev:p.rev,updated:p.updated,paths:p.paths,
+      building:!!p.ticketHash&&p.deadline>Date.now(),error:p.ticketHash&&p.deadline<=Date.now()?"빌드 시간이 초과됐습니다.":p.error,
+      preview:p.temp&&Date.now()<p.until?link(p.temp):null,until:p.until,url:p.live?link(p.live):null,published:p.published});
+    const name=String(a.name||"").trim().slice(0,60);
+    if(a.action==="create"){
+      if(owner||!name)return fail(409,"새 개인 키와 계정 이름이 필요합니다.");
+      this.set({id:"owner",name});return json({name,projects:[]});
+    }
+    if(!owner)return missing();
+    if(a.action==="list")return json({name:owner.name,projects:this.projects().map(view).sort((a,b)=>b.updated-a.updated)});
+    if(a.id!=null&&!/^[a-f0-9]{48}$/.test(a.id))return missing();
+    let p=a.id?this.get(a.id):null;
+    if(a.action==="save"&&!a.id){
+      if(this.projects().length>=10)return fail(409,"계정당 프로젝트 10개까지 보관합니다.");
+      p={id:nonce(),rev:0};
+    }
+    if(!p)return missing();
+    if(a.action==="load")return json({project:view(p),files:this.files(p.id,"source")});
+    if(p.rev!==(a.rev??0))return fail(409,"다른 기기에서 수정했습니다. 목록을 새로 고친 뒤 사본으로 여세요.");
+    if(a.action==="delete"){
+      this.sql.exec("DELETE FROM parts WHERE project=?",p.id);
+      this.sql.exec("DELETE FROM meta WHERE id=?",p.id);
+      return json({ok:true});
+    }
+    if(a.action==="save"){
+      if(!name||!validate(a.files))return fail(400,"지원하는 파일을 1~160개 선택하세요.");
+      this.put(p.id,"source",a.files);
+      this.put(p.id,"preview",[]);
+      p={id:p.id,name,rev:p.rev+1,updated:Date.now(),paths:a.files.map(f=>f.path),live:p.live,published:p.published};
+    }else if(a.action==="build"){
+      if(p.ticketHash&&p.deadline>Date.now())return fail(409,"이미 빌드 중입니다.");
+      if(!p.paths.includes("package.json")||!/^[a-f0-9]{64}$/.test(a.ticketHash||""))return fail(400,"빌드 설정을 확인하세요.");
+      p.ticketHash=a.ticketHash;p.deadline=Date.now()+15*60000;delete p.error;
+      this.set(p);
+      return json({project:view(p),endpoint:app+"/build-agent/"+bucket+"/"+p.id});
+    }else if(a.action==="cancel"){
+      delete p.ticketHash;delete p.deadline;delete p.error;
+    }else if(a.action==="preview"||a.action==="deploy"){
+      const built=p.paths.includes("package.json");
+      if(built&&p.built!==p.rev)return fail(409,"현재 버전을 먼저 빌드하세요.");
+      const kind=a.action==="preview"?"preview":"live";
+      if(!built||kind==="live"){
+        const files=this.files(p.id,built?"preview":"source").filter(f=>siteType(f.path,built));
+        if(!files.some(f=>f.path==="index.html"))return fail(400,"루트에 index.html이 필요합니다.");
+        this.put(p.id,kind,files);
+      }
+      if(kind==="live"){p.live??=nonce();p.published=p.rev;}
+      else {p.temp=nonce();p.until=Date.now()+day;}
+    }else if(a.action==="unpublish"){
+      delete p.live;delete p.published;this.put(p.id,"live",[]);
+    }else if(a.action==="revoke"){
+      delete p.temp;delete p.until;
+    }else return missing();
+    this.set(p);
+    return json({project:view(p)});
+  }
+}

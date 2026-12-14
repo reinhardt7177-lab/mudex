@@ -22,6 +22,7 @@ jobs:
           node-version: 24
       - name: Cloud jobs and GitHub integration
         run: |
+          node web/space-check.mjs
           node web/cloud-check.mjs
           node web/versions-check.mjs
           node web/github-check.mjs
@@ -42,3 +43,13 @@ jobs:
           node web/image-download-check.cjs "$pw" "$chrome"
           node web/video-download-check.cjs "$pw" "$chrome" "$RUNNER_TEMP/sample.mp4"
           node web/teacher-currency-check.cjs "$pw" "$chrome"
+  static-build:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Isolated React and Next.js export
+        run: python3 web/build-check.py

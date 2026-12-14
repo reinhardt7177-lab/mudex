@@ -1,0 +1,96 @@
+name: Mudex isolated build
+on:
+  workflow_dispatch:
+    inputs:
+      endpoint:
+        type: string
+        required: true
+      ticket:
+        type: string
+        required: true
+permissions: {}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Build static application
+        env:
+          ENDPOINT: ${{ inputs.endpoint }}
+          TICKET: ${{ inputs.ticket }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, pathlib, re, subprocess, tempfile, urllib.request
+          Path = pathlib.Path
+          endpoint, ticket = os.environ["ENDPOINT"], os.environ["TICKET"]
+          assert re.fullmatch(r"https://mudex\.mumuworld\.com/build-agent/[a-f0-9]{64}/[a-f0-9]{48}", endpoint)
+          assert re.fullmatch(r"[a-f0-9]{64}", ticket)
+          print("::add-mask::" + ticket, flush=True)
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args): return None
+          def transfer(body=None):
+              data = json.dumps(body).encode() if body else None
+              req = urllib.request.Request(endpoint, data, {"Authorization":"Bearer "+ticket, "Content-Type":"application/json"})
+              with urllib.request.build_opener(NoRedirect()).open(req, timeout=45) as res:
+                  return json.load(res)
+          def build(root, files):
+              for f in files:
+                  target = root / f["path"]
+                  if not target.resolve().is_relative_to(root) or any(p.startswith(".") for p in Path(f["path"]).parts):
+                      raise ValueError("Invalid source path")
+                  target.parent.mkdir(exist_ok=True, parents=True)
+                  target.write_bytes(base64.b64decode(f["data"], validate=True))
+              package = json.loads((root/"package.json").read_text())
+              dependencies = {**package.get("dependencies",{}), **package.get("devDependencies",{})}
+              nextjs = "next" in dependencies
+              if nextjs:
+                  if (root/"next.config.ts").exists(): raise ValueError("Use next.config.mjs")
+                  previous = next((root/p for p in ("next.config.mjs","next.config.js") if (root/p).exists()), None)
+                  config = "const original = {};\n"
+                  if previous:
+                      old = "mudex-original"+previous.suffix
+                      previous.rename(root/old)
+                      config = 'import original from "./'+old+'";\n'
+                  config += """export default async (...args)=>{
+                    const c = typeof original==="function" ? await original(...args):original;
+                    return {...c, output:"export", basePath:"/__mudex__", trailingSlash:true,
+                      images:{...c?.images,unoptimized:true}};
+                  }"""
+                  (root/"next.config.mjs").write_text(config)
+              elif "vite" not in dependencies:
+                  raise ValueError("Expected Vite or Next.js")
+              base = ["docker","run","--rm","--user",str(os.getuid())+":"+str(os.getgid()),
+                      "--cap-drop=ALL","--security-opt=no-new-privileges","--pids-limit=300","--memory=4g","--cpus=2",
+                      "--read-only","--tmpfs","/tmp:rw,nosuid,size=1g","-e","HOME=/tmp",
+                      "-e","NEXT_TELEMETRY_DISABLED=1","-e","CI=1","-v",str(root)+":/app","-w","/app"]
+              image = ["node:22-bookworm-slim"]
+              install = "ci" if (root/"package-lock.json").exists() else "install"
+              # Never print untrusted stdout or project data as runner commands.
+              def run(argv, timeout):
+                  subprocess.run(argv, check=True, timeout=timeout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+              print("Installing dependencies",flush=True)
+              run(base+image+["npm",install,"--ignore-scripts","--no-audit","--no-fund"], 260)
+              print("Building without network access",flush=True)
+              cmd = ["./node_modules/.bin/next","build","--webpack"] if nextjs else ["./node_modules/.bin/vite","build","--base=/__mudex__/"]
+              run(base+["--network=none"]+image+cmd, 320)
+              out = root/("out" if nextjs else "dist")
+              if out.is_symlink() or not out.is_dir(): raise ValueError("Missing output")
+              result = []
+              for file in out.rglob("*"):
+                  if file.is_symlink() or not file.resolve().is_relative_to(out): raise ValueError("Invalid output")
+                  if not file.is_file() or file.suffix.lower() not in {".html",".js",".mjs",".css",".txt",".json",".ico",".png",".jpg",".jpeg",".webp",".gif",".svg",".avif",".woff",".woff2",".ttf",".wav",".mp3",".mp4",".webm",".ogg",".wasm"}: continue
+                  if file.stat().st_size>6000000 or len(result)>=160: raise ValueError("Output limit")
+                  result.append({"path":file.relative_to(out).as_posix(),"data":base64.b64encode(file.read_bytes()).decode()})
+                  if sum(len(f["data"]) for f in result)>8200000: raise ValueError("Output limit")
+              if not any(f["path"]=="index.html" for f in result): raise ValueError("Missing index.html")
+              return result
+          # Start job
+          source = transfer()
+          try:
+              with tempfile.TemporaryDirectory() as tmp:
+                  transfer({"files":build(Path(tmp),source["files"])})
+          except Exception:
+              transfer({"error":True})
+              raise
+          PY
