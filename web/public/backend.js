@@ -117,7 +117,7 @@ async function listFiles(id) {
 
 // ---------- 에이전트 실행 ----------
 const running = new Map();
-async function startRun(id, text) {
+async function startRun(id, text, imageModel) {
   const w = ws(id);
   const messages = await readJson(w, ".mudex/messages.json", []);
   const ac = new AbortController();
@@ -139,7 +139,7 @@ async function startRun(id, text) {
   const save = (h) => w.write(".mudex/messages.json", JSON.stringify(trim(h))).catch(() => {});
   let verify = null; // 내보내기·측정 결과(오른쪽 측정값에 보여 준다)
   const ctx = {
-    ws: w, job: id, connectors, signal: ac.signal, approval: settings.approval ?? "ask", session: {},
+    ws: w, job: id, room: roomFor(id), imageModel, connectors, signal: ac.signal, approval: settings.approval ?? "ask", session: {},
     emit: (ev) => { if (ev.type === "tool_result" && ev.ok && ["export_final", "measure"].includes(ev.name)) verify = ev.result; return emit(id, ev); }, save,
     ask: (kind, payload) => new Promise((resolve, reject) => {
       const askId = crypto.randomUUID();
@@ -240,10 +240,12 @@ const routes = [
   ["GET", /^\/api\/connectors\/([^/]+)\/tools$/, async (u, init, [, id]) => J({ tools: await connectors.tools(id) })],
   ["POST", /^\/api\/connectors\/([^/]+)\/call$/, async (u, init, [, id]) => { const b = await body(init); const t0 = performance.now(); const result = await connectors.call(id, b.name, b.args ?? {}); return J({ result, ms: Math.round(performance.now() - t0) }); }],
   ["POST", /^\/api\/jobs$/, async (u, init) => {
-    const clean = String((await body(init)).name ?? "").replace(/[\\/:*?"<>|]/g, " ").trim().slice(0, 40) || "새 프로젝트";
+    const request = await body(init);
+    const clean = String(request.name ?? "").replace(/[\\/:*?"<>|]/g, " ").trim().slice(0, 40) || "새 프로젝트";
     const have = new Set(await listProjects());
     let id = clean, n = 2; while (have.has(id)) id = `${clean} ${n++}`;
     await touchJob(id, { name: id });
+    assignRoom(id, request.room ?? "code");
     return J({ id });
   }],
   ["GET", /^\/api\/jobs\/([^/]+)$/, async (u, init, [, id]) => {
@@ -277,11 +279,11 @@ const routes = [
     await ws(id).remove(p); await touchJob(id); publish("*", { type: "jobs_changed" }); return J({ ok: true });
   }],
   ["POST", /^\/api\/jobs\/([^/]+)\/run$/, async (u, init, [, id]) => {
-    const { text } = await body(init);
+    const { text, imageModel } = await body(init);
     if (!text?.trim()) return J({ error: "지시가 비었습니다." }, 400);
     if (running.has(id)) return J({ error: "이 프로젝트는 이미 진행 중입니다." }, 409);
     if (!settings.code) return J({ error: "연수 코드로 먼저 들어와 주세요." }, 400);
-    startRun(id, text.trim()); return J({ ok: true });
+    startRun(id, text.trim(), imageModel); return J({ ok: true });
   }],
   ["POST", /^\/api\/jobs\/([^/]+)\/answer$/, async (u, init, [, id]) => {
     const { ask_id, value } = await body(init);
@@ -316,9 +318,10 @@ navigator.serviceWorker?.addEventListener("message", async (e) => {
 });
 
 // 화면이 직접 부르는 것: PC 폴더 열기·다시 허용
-export async function openLocalFolder() {
+export async function openLocalFolder(room = "code") {
   const id = await pickLocalFolder(new Set(await listProjects()));
   await touchJob(id, { name: id, local: true });
+  assignRoom(id, room);
   publish("*", { type: "jobs_changed" });
   return id;
 }
@@ -337,3 +340,10 @@ export const ready = navigator.serviceWorker?.register("/sw.js").then(() => navi
   return reg;
 }).catch(() => null);
 export { settings };
+
+export function roomFor(id) {
+  return localStorage.getItem("mudex.room." + id) === "video" ? "video" : "code";
+}
+export function assignRoom(id, room) {
+  localStorage.setItem("mudex.room." + id, room);
+}

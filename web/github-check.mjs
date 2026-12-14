@@ -1,0 +1,21 @@
+import assert from "node:assert/strict";
+import { github, repoName } from "./public/github.js";
+assert.equal(repoName("https://github.com/reinhardt7177-lab/mudex"),"reinhardt7177-lab/mudex");
+assert.throws(()=>repoName("https://evil.example/user/repo"));
+const calls=[];
+const client=github("mock",async(url,opt)=>{
+  assert(url.startsWith("https://api.github.com/repos/org/repo/"));
+  assert.equal(opt.headers.Authorization,"Bearer mock");
+  calls.push([url,JSON.parse(opt.body||'{}')]);
+  return Response.json(url.includes("/pulls")?{html_url:"https://github.com/org/repo/pull/1"}:{sha:"abc",commit:{tree:{sha:"start"}}});
+});
+const meta={repo:"org/repo",branch:"main",sha:"abc",tree:"start",paths:["index.js"]};
+await assert.rejects(client.pull({...meta,sha:"different"},"title",[{path:"index.js",content:"ok"}]));
+await assert.rejects(client.pull(meta,"title",[{path:".env",content:"never"}]));
+const link=await client.pull(meta,"title",[{path:"index.js",content:"ok"}]);
+assert.equal(link,"https://github.com/org/repo/pull/1");
+assert.equal(calls.at(-1)[1].draft,true);
+assert.match(calls.at(-2)[1].ref,/^refs\/heads\/codex\//);
+assert.equal(calls.at(-4)[1].base_tree,"start");
+assert(!calls.some(([url,b])=>url.endsWith("/pulls") && b.head==="main"));
+console.log("GitHub branch isolation, stale revision, draft PR tests passed");

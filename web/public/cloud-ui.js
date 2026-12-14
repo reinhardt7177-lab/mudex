@@ -1,0 +1,211 @@
+import { github, repoName } from "./github.js";
+import { validPath } from "./paths.js";
+import { settings, fileBlob } from "./backend.js";
+
+const statuses={queued:"대기 중",running:"실행 중",done:"완료",error:"실패",expired:"만료"};
+const $=s=>document.querySelector(s);
+const encode=encodeURIComponent;
+const textFile=async(id,file)=>({path:file.path,content:await (await fileBlob(id,file.path)).text()});
+const pretty=n=>Math.ceil(n/1024)+" KB";
+
+export function setupCloud({state,esc,context,saveProject,icon}) {
+  const d=document.createElement("dialog");
+  d.className="cloudPanel";
+  d.setAttribute("aria-label","클라우드 작업");
+  d.innerHTML=`<header><nav><button data-page="new">새 작업</button><button data-page="github">GitHub</button><button data-page="tasks">작업 기록</button></nav><button id="closeCloud" aria-label="닫기">${icon("x",19)}</button></header><div class="cloudBody"></div><p role="alert" id="cloudError"></p>`;
+  document.body.append(d);
+  const body=d.querySelector(".cloudBody");
+  let token="",repo="",ref="",connected=null,key="",tasks=[],timer,epoch=0,draft="",owner="",busy=false;
+  const err=msg=>$("#cloudError").textContent=msg;
+  const store=()=>{
+    localStorage.setItem(key,JSON.stringify(tasks));
+    const count=tasks.filter(t=>["queued","running"].includes(t.state)).length;
+    $("#cloudCount").textContent=count || "";
+  };
+  async function init(){
+    if(!settings.code) throw Error("먼저 연수 코드로 입장하세요.");
+    if(owner!==settings.code){ owner=settings.code; token=""; connected=null; repo=ref=""; }
+    const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(owner));
+    key="mudex.tasks."+Array.from(new Uint8Array(digest).slice(0,12)).join("-");
+    tasks=JSON.parse(localStorage.getItem(key)||"[]");
+    store();
+  }
+  async function request(id,method="GET",input){
+    const r=await fetch("/cloud/"+id,{method,headers:{Authorization:"Bearer "+owner,"Content-Type":"application/json"},body:input && JSON.stringify(input)});
+    const data=await r.json().catch(()=>({error:"클라우드 서버 응답을 확인하세요."}));
+    if (r.status===404 && method==="GET") return {state:"expired"};
+    if (!r.ok || data.error) throw Error(data.error || "클라우드 요청 실패");
+    return data;
+  }
+  const action=(selector,fn)=>{
+    const button=d.querySelector(selector);
+    if(!button) return;
+    button.onclick=async()=>{
+      if(busy) return;
+      busy=true; button.disabled=true; err("");
+      try{await fn();} catch(e){err(e.message);}
+      finally{busy=false;button.disabled=false;}
+    };
+  };
+  function navigate(page){
+    epoch++; clearTimeout(timer); err("");
+    d.querySelectorAll("[data-page]").forEach(b=>b.setAttribute("aria-pressed",page===b.dataset.page));
+    if(page==="github") gitPage();
+    if(page==="new") compose();
+    if(page==="tasks") historyPage();
+    body.scrollTop=0;
+  }
+  async function open(page){
+    document.body.classList.remove("drawer");
+    await init();
+    draft=context.message($("#input").value.trim());
+    navigate(page);
+    d.showModal();
+  }
+  for(const b of d.querySelectorAll("[data-page]")) b.onclick=()=>{ if(!busy) navigate(b.dataset.page); };
+  $("#closeCloud").onclick=()=>{if(!busy)d.close();};
+  d.oncancel=e=>{if(busy)e.preventDefault();};
+  d.onclose=()=>{epoch++;clearTimeout(timer);body.replaceChildren();};
+  $("#openCloud").onclick=()=>open("tasks");
+  $("#openGit").onclick=()=>open("github");
+  $("#cloudNew").onclick=()=>open("new");
+  $("#quickCloud").onclick=()=>open("new");
+  $("#quickGit").onclick=()=>open("github");
+  if(settings.code) init();
+
+  function gitPage(){
+    const meta=connected?.meta;
+    body.innerHTML=`<h2>GitHub 저장소</h2>
+      <p>공개 저장소는 주소만으로 열 수 있습니다. 비공개 파일, PR, Actions에는 해당 권한이 필요합니다.</p>
+      <div class="sourceRow"><label>저장소<input id="repository" value="${esc(repo)}" placeholder="소유자/저장소" spellcheck="false"></label>
+      <label>브랜치<input id="branchName" value="${esc(ref)}" placeholder="기본 브랜치"></label></div>
+      <label>개인 액세스 토큰 · 선택<input id="githubToken" type="password" autocomplete="off" placeholder="${token?"이 탭에서 연결됨":"github_pat_…"}"></label>
+      <p>토큰은 탭 메모리에서 GitHub API로만 전송됩니다. <a target="_blank" rel="noreferrer" href="https://github.com/settings/personal-access-tokens/new">저장소별 토큰 만들기 ↗</a></p>
+      <div class="cloudActions">${token || meta?'<button id="unlink">연결 해제</button>':""}<button class="solid" id="connectGit">저장소 열기</button></div>
+      ${meta?`<hr><h3>${esc(meta.repo)} <small>${esc(meta.branch)} · ${esc(meta.sha.slice(0,7))}</small></h3>
+        <div class="cloudActions"><button id="actions">Actions 실행 및 기록</button><button id="chooseSource" class="solid">파일 선택 · ${connected.files.length}개</button></div><div id="runs"></div>`:""}`;
+    action("#unlink",()=>{token="";connected=null;repo=ref="";gitPage();});
+    action("#connectGit",async()=>{
+      const next=repoName($("#repository").value), branch=$("#branchName").value.trim();
+      const secret=$("#githubToken").value.trim() || token;
+      const result=await github(secret).tree(next,branch);
+      token=secret; repo=next; ref=result.meta.branch; connected=result;
+      gitPage();
+    });
+    action("#chooseSource",()=>navigate("new"));
+    action("#actions",async()=>{
+      const client=github(token);
+      const [defs,runs]=await Promise.all([client.workflows(meta.repo),client.runs(meta.repo)]);
+      const workflows=defs.workflows.filter(w=>w.state==="active");
+      $("#runs").innerHTML=`<hr><h3>GitHub Actions</h3>${workflows.length?`<label>워크플로<select id="workflow">${workflows.map(w=>`<option value="${Number(w.id)}">${esc(w.name)}</option>`).join("")}</select></label><label>입력값 · JSON<input id="inputs" value="{}"></label><p>수동 실행을 허용한 워크플로만 실행할 수 있습니다. 브랜치와 입력값을 확인하세요.</p><button id="dispatch">워크플로 실행</button>`:"<p>활성 워크플로가 없습니다.</p>"}
+      ${runs.workflow_runs.map(r=>`<a class="run" href="https://github.com/${meta.repo}/actions/runs/${Number(r.id)}" target="_blank" rel="noreferrer">${esc(r.name)} · ${esc(r.head_branch)}<span>${esc(r.conclusion||r.status)} ↗</span></a>`).join("")}`;
+      action("#dispatch",async()=>{
+        const inputs=JSON.parse($("#inputs").value);
+        const workflow=$("#workflow");
+        if(!confirm(meta.repo+" · "+meta.branch+"에서 "+workflow.selectedOptions[0].textContent+"을 실행할까요? 저장소 설정에 따라 비용 발생 또는 배포가 가능합니다."))return;
+        await client.dispatch(meta,Number(workflow.value),inputs);
+        $("#runs").innerHTML=`<p>실행을 요청했습니다. <a target="_blank" rel="noreferrer" href="https://github.com/${meta.repo}/actions">GitHub에서 확인 ↗</a></p>`;
+      });
+    });
+  }
+  function compose(){
+    const job=state.job;
+    const local=(job?.files||[]).filter(f=>validPath(f.file)&&f.size<120000).map(f=>({path:f.file,size:f.size}));
+    body.innerHTML=`<h2>클라우드에서 작업하기</h2>
+      <p>선택한 파일과 요청을 서버로 보냅니다. 탭을 닫아도 AI가 계속 작업합니다. 결과는 완료 후 24시간 동안 보관합니다.</p>
+      <label>작업 요청<textarea id="taskPrompt" rows="4" placeholder="구현할 기능이나 검토할 내용을 적어 주세요."></textarea></label>
+      <div class="sourceRow"><label>소스<select id="source">${connected?`<option value="git">${esc(connected.meta.repo)} · ${esc(connected.meta.branch)}</option>`:""}${job?`<option value="local">${esc(job.id)}</option>`:""}<option value="none">빈 프로젝트</option></select></label>
+      <label>모델<select id="remoteModel"></select></label></div>
+      <div id="pickFiles"></div>
+      <p>비밀번호나 인증 키는 제외하세요. 연수 한도에서 모델 사용료가 차감됩니다.</p>
+      <div class="cloudActions"><button id="editRepo">GitHub 연결</button><button id="submitTask" class="solid">클라우드 실행 ↑</button></div>`;
+    $("#remoteModel").replaceChildren(...Array.from($("#model").options,o=>new Option(o.text,o.value)));
+    $("#remoteModel").value=$("#model").value;
+    $("#taskPrompt").value=draft;
+    $("#taskPrompt").oninput=e=>draft=e.target.value;
+    const source=$("#source");
+    let files=[];
+    const selected=()=>Array.from(body.querySelectorAll("#pickFiles input:checked"),box=>files[+box.value]);
+    source.onchange=()=>{
+      files=source.value==="git"?connected.files:source.value==="local"?local:[];
+      const panel=$("#pickFiles");
+      panel.innerHTML=source.value==="none"?"":`<div class="fileHead"><input type="search" placeholder="파일 찾기" aria-label="파일 찾기"><small id="selectedSize">0 / 16개</small></div><div class="fileOptions"></div>`;
+      if(!panel.firstChild)return;
+      const picks=new Set();
+      const search=panel.querySelector("input");
+      const list=panel.querySelector(".fileOptions");
+      function paint(){
+        const filter=search.value.toLowerCase();
+        const rows=files.map((f,i)=>[f,i]).filter(([f])=>f.path.toLowerCase().includes(filter)).slice(0,200);
+        list.innerHTML=rows.map(([f,i])=>`<label><input type="checkbox" value="${i}" ${picks.has(i)?"checked":""}>${esc(f.path)} <small>${pretty(f.size)}</small></label>`).join("")||"<p>선택할 텍스트 파일이 없습니다.</p>";
+        for(const i of picks) if(!list.querySelector('input[value="'+i+'"]')) list.insertAdjacentHTML("beforeend",'<input hidden type="checkbox" checked value="'+i+'">');
+      }
+      list.onchange=e=>{
+        const i=Number(e.target.value);
+        if(e.target.checked)picks.add(i);else picks.delete(i);
+        $("#selectedSize").textContent=picks.size+" / 16개 · "+pretty(selected().reduce((sum,f)=>sum+f.size,0));
+      };
+      search.oninput=paint;paint();
+    };
+    source.onchange();
+    action("#editRepo",()=>navigate("github"));
+    action("#submitTask",async()=>{
+      const prompt=draft.trim(),chosen=selected();
+      if(!prompt)throw Error("작업 요청을 적어 주세요.");
+      if(chosen.length>16||chosen.reduce((s,f)=>s+f.size,0)>120000)throw Error("파일은 16개, 합계 120KB까지 선택하세요.");
+      const [model,effort]=$("#remoteModel").value.split("|");
+      const meta=source.value==="git"?connected.meta:null;
+      const inputs=await Promise.all(chosen.map(f=>meta?github(token).read(meta,f):textFile(job.id,f)));
+      const item={id:crypto.randomUUID(),title:prompt.split("\n")[0].slice(0,68),meta,model,at:Date.now(),state:"queued"};
+      const data={prompt,model,effort,files:inputs};
+      if(new Blob([JSON.stringify(data)]).size>128000)throw Error("요청 전체가 128KB를 넘습니다. 파일을 줄여 주세요.");
+      await request(item.id,"POST",data);
+      tasks.unshift(item);store();navigate("tasks");
+    });
+  }
+  function historyPage(){
+    body.innerHTML=`<h2>클라우드 작업</h2>${tasks.length?"":"<p>이 브라우저에서 제출한 작업이 여기에 표시됩니다.</p>"}<div id="remoteJobs"></div><div class="cloudActions"><button class="solid" id="another">새 작업</button></div>`;
+    action("#another",()=>navigate("new"));
+    const generation=epoch;
+    const draw=()=>{
+      $("#remoteJobs").innerHTML=tasks.map((t,i)=>`<button class="remoteJob" data-task="${i}"><span>${esc(t.title)}<small>${esc(t.meta?.repo||t.model)} · ${new Date(t.at).toLocaleString("ko-KR")}</small></span><b>${statuses[t.state]||"확인 중"}</b></button>`).join("");
+      for(const b of body.querySelectorAll("[data-task]")) action('[data-task="'+b.dataset.task+'"]',()=>detail(tasks[+b.dataset.task]));
+    };
+    draw();
+    async function update(){
+      const pending=tasks.filter(t=>["queued","running"].includes(t.state));
+      if(!pending.length)return;
+      try{
+        await Promise.all(pending.map(async t=>{t.state=(await request(t.id)).state;}));
+        if(generation!==epoch)return;
+        draw();store();timer=setTimeout(update,4000);
+      }catch(e){if(generation===epoch)err(e.message);}
+    }
+    update();
+  }
+  async function detail(item){
+    const result=await request(item.id);
+    epoch++;clearTimeout(timer);
+    item.state=result.state;store();
+    const files=result.files||[];
+    const meta=item.meta;
+    body.innerHTML=`<h2>${esc(item.title)}</h2><p>${statuses[item.state]} · ${esc(item.model)} ${result.cost!=null?" · $"+Number(result.cost).toFixed(4):""}</p>
+      <p class="summary">${esc(result.summary||"작업 기록에서 진행 상황을 확인하세요.")}</p>
+      ${files.map(f=>`<details class="change"><summary>${esc(f.path)}</summary><pre>${esc(f.content)}</pre></details>`).join("")}
+      ${meta?`<p>${esc(meta.repo)} · ${esc(meta.branch)} · ${esc(meta.sha.slice(0,7))}</p>`:""}
+      <div class="cloudActions"><button id="deleteTask">삭제</button>${files.length?'<button id="saveFiles">새 프로젝트로 저장</button>':""}
+      ${files.length && meta && !item.pr?'<button class="solid" id="createPull">초안 PR 만들기</button>':""}
+      ${item.pr?.startsWith("https://github.com/")?`<a href="${esc(item.pr)}" target="_blank" rel="noreferrer">PR 열기 ↗</a>`:""}</div>`;
+    action("#deleteTask",async()=>{
+      if(!confirm("클라우드 기록과 결과를 삭제할까요? 이미 시작한 AI 요청에는 비용이 발생할 수 있습니다."))return;
+      await request(item.id,"DELETE");tasks=tasks.filter(t=>t!==item);store();navigate("tasks");
+    });
+    action("#saveFiles",async()=>{await saveProject(item.title,files);d.close();});
+    action("#createPull",async()=>{
+      if(!token)throw Error("GitHub 탭에서 쓰기 권한이 있는 토큰으로 연결한 뒤 작업 기록을 다시 열어 주세요.");
+      if(!confirm(meta.repo+" → "+meta.branch+"에 대한 새 브랜치와 초안 PR을 만들까요? 같은 경로의 파일은 브랜치에서 전체 교체됩니다.\n"+files.map(f=>f.path).join("\n")))return;
+      item.pr=await github(token).pull(meta,item.title,files);
+      store();await detail(item);
+    });
+  }
+}
