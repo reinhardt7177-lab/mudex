@@ -1,3 +1,4 @@
+import {setupSpace} from "./space-ui.js";
 import {showAudit} from "./audit.js";
 import {validPath} from "./paths.js";
 import {diffView, totalCost} from "./versions.js";
@@ -32,6 +33,7 @@ function toast(msg, ms = 2600) {
 
 // 선 아이콘 한 벌(16px, 1.6 선). 이모지·색 상자 대신 쓴다.
 const ICON_PATHS = {
+  publish:'<path d="M12 16V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/>',
   cloud: '<path d="M6 18a4.5 4.5 0 0 1-.7-8.94A6.5 6.5 0 0 1 18 10a4 4 0 0 1 0 8z"/>',
   branch: '<circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M6 7.5v9M18 7.5c0 7-12 2-12 9"/>',
   home: '<path d="m3 10 9-7 9 7v10H3zM9 20v-7h6v7"/>',
@@ -141,10 +143,10 @@ for (const b of document.querySelectorAll("[data-room]")) {
 }
 $("#homeBtn").onclick = () => switchRoom(room,null);
 $("#quickFolder").onclick = openFolder;
-for (const [id, symbol] of Object.entries({homeBtn:"home",openCloud:"cloud",openGit:"branch",cloudNew:"cloud",quickGit:"branch",quickCloud:"cloud",quickFolder:"folder",addUrl:"link",skills:"layers"})) {
+for (const [id, symbol] of Object.entries({homeBtn:"home",openSpace:"publish",openCloud:"cloud",openGit:"branch",cloudNew:"cloud",quickGit:"branch",quickCloud:"cloud",quickFolder:"folder",addUrl:"link",skills:"layers"})) {
   $("#"+id).insertAdjacentHTML("afterbegin",icon(symbol,16));
 }
-setupCloud({state:S,esc,context,icon,async applyProject(id,changes) {
+const projectTools={state:S,esc,context,icon,async applyProject(id,changes) {
   if(S.sending||S.uploading)throw Error("전송이 끝난 뒤 적용하세요.");
   await reviseProject(id,{changes});
   await refreshState();
@@ -168,8 +170,11 @@ setupCloud({state:S,esc,context,icon,async applyProject(id,changes) {
   for (const file of [...files,...extras]) await workspace.write(file.path,file.content);
   await refreshState();
   await switchRoom("code",id);
-  toast("변경 파일을 새 코딩 프로젝트에 저장했어요.");
-}});
+  toast("새 코딩 프로젝트에 저장했어요.");
+  return id;
+}};
+setupCloud(projectTools);
+setupSpace(projectTools);
 $("#showSide").onclick = () => document.body.classList.toggle("drawer");
 $("#showPanel").onclick = () => setMax(true);
 document.addEventListener("keydown", e => { if (e.key === "Escape") document.body.classList.remove("drawer"); });

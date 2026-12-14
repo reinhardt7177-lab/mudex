@@ -180,3 +180,23 @@ body[data-studio=video] .checkFix { display:none }
 .checkRun [data-result=failure],.commitChecks [role=alert] {color:var(--err-ink)}
 .checkRun [data-result=success] {color:var(--mint)}
 #patchScope pre {font:12px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:270px;overflow:auto;padding:12px}
+
+body[data-studio=video] #openSpace {display:none}
+.spacePanel {width:min(550px,95vw)}
+.spacePanel .cloudBody {padding-top:16px}
+.spacePanel .spaceBar {display:flex;gap:10px;align-items:center;margin-bottom:18px}
+.spaceBar b {overflow-wrap:anywhere;min-width:0;flex:1}
+.spacePanel .spaceBar button {padding:7px 10px;flex-shrink:0;font-size:12px}
+.spacePanel .spaceBar button:last-child {margin-left:auto}
+.spacePanel details {font-size:13px;line-height:1.65}
+.spacePanel summary {cursor:pointer;color:var(--sub)}
+.spacePanel pre {background:var(--card2);padding:10px;max-height:150px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.spacePanel .spaceStatus:not(:empty) {margin:0;padding:12px 22px;border-top:1px solid var(--line);color:var(--sub)}
+.spacePanel .attention,.spacePanel button.danger {color:var(--err-ink)}
+.spacePanel #issuedKey {font-family:monospace}
+.spacePanel .cloudActions {gap:7px;flex-wrap:wrap;font-size:13px}
+.spacePanel .cloudActions a {margin-right:auto}
+.spacePanel .remoteJob {overflow-wrap:anywhere}
+.spacePanel .remoteJob b {white-space:nowrap}
+.spacePanel #buildRepo {margin-top:8px}
+.spacePanel button:disabled {opacity:.5;cursor:default}

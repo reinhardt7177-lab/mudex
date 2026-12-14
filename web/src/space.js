@@ -9,6 +9,13 @@ const missing=()=>fail(404,"항목이 없거나 보관 시간이 끝났습니다
 const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
 const nonce=()=>hex(crypto.getRandomValues(new Uint8Array(24)));
 const hash=async value=>hex(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value))));
+// The published page has an opaque origin. Keep ordinary quiz storage local to that page.
+const memoryStore=`<script>(()=>{for(const key of ["localStorage","sessionStorage"]){
+  const values=new Map();
+  try{Object.defineProperty(window,key,{value:{getItem:k=>values.get(String(k))??null,
+    setItem:(k,v)=>values.set(String(k),String(v)),removeItem:k=>values.delete(String(k)),clear:()=>values.clear(),
+    key:n=>Array.from(values.keys())[n]??null,get length(){return values.size}}})}catch{}
+}})();</script>`;
 const MAX=8*1024*1024;
 const day=86400000;
 async function payload(req){
@@ -25,7 +32,7 @@ export async function spaceRequest(req,env){
     if(req.method!=="POST" || (req.headers.has("origin")&&req.headers.get("origin")!==app))return fail(403,"요청 출처를 확인하세요.");
     const key=req.headers.get("X-Mudex-Key")||"",auth=req.headers.get("Authorization")||"";
     if(!/^[0-9a-f]{64}$/.test(key)||!/^Bearer [\w-]{3,128}$/.test(auth))return fail(401,"개인 키와 연수 코드를 확인하세요.");
-    const valid=await fetch(relay,{headers:{Authorization:auth},redirect:"error"});
+    const valid=await fetch(relay,{headers:{Authorization:auth},redirect:"manual"});
     if(!valid.ok)return fail(403,"연수 코드가 만료됐거나 사용이 중단되었습니다.");
     bucket=await hash("mudex-v1:"+key);
   }else{
@@ -100,11 +107,17 @@ export class WorkspaceVault {
     if(!type)return missing();
     const rows=this.rows("SELECT data FROM parts WHERE project=? AND kind=? AND path=? ORDER BY n",p.id,kind,path);
     if(!rows.length)return missing();
-    let bytes=Uint8Array.from(atob(rows.map(r=>r.data).join("")),c=>c.charCodeAt(0));
+    const raw=atob(rows.map(r=>r.data).join(""));
+    let bytes=new Uint8Array(raw.length);
+    for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
     if(type.startsWith("text/")||type==="application/json"){
       const prefix=url.pathname.split("/").slice(0,4).join("/");
       let body=new TextDecoder().decode(bytes).replaceAll("/__mudex__",prefix);
       if(type==="text/html")body=body.replace(/(\s(?:src|href|poster)=["'])\/(?!\/|out\/)/gi,"$1"+prefix+"/");
+      if(type==="text/html"){
+        const head=body.match(/^(?:\\s*<!doctype[^>]*>)?(?:\\s*<html[^>]*>)?(?:\\s*<head[^>]*>)?/i)[0];
+        body=head+memoryStore+body.slice(head.length);
+      }
       bytes=new TextEncoder().encode(body);
     }
     return new Response(bytes,{headers:{"Content-Type":type+(type.startsWith("text/")?"; charset=utf-8":""),

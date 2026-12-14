@@ -1,0 +1,186 @@
+import {sourcePath,siteType} from "./site-paths.js";
+import {buildClient} from "./build-client.js";
+import {activeRuns,fileBlob,settings} from "./backend.js";
+
+const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
+const secret=()=>hex(crypto.getRandomValues(new Uint8Array(32)));
+const digest=async text=>hex(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(text))));
+async function encode(job,f){
+  const file=await fileBlob(job.id,f.file);
+  if(file.size!==f.size||file.lastModified!==f.lastModified)throw Error("파일이 변경됐습니다. 프로젝트를 다시 여세요.");
+  const bytes=new Uint8Array(await file.arrayBuffer());
+  let raw="";
+  for(let i=0;i<bytes.length;i+=16384)raw+=String.fromCharCode(...bytes.subarray(i,i+16384));
+  return {path:f.file,data:btoa(raw)};
+}
+export function setupSpace({state,saveProject,esc,icon}){
+  const dialog=document.createElement("dialog");
+  dialog.className="cloudPanel spacePanel";
+  dialog.setAttribute("aria-label","프로젝트 동기화와 배포");
+  dialog.innerHTML=`<header><b>동기화 · 배포</b><button id="closeSpace" aria-label="닫기">${icon("x",18)}</button></header><div class="cloudBody"></div><p class="spaceStatus" role="status"></p>`;
+  document.body.append(dialog);
+  const $=s=>dialog.querySelector(s),panel=$(".cloudBody"),status=$(".spaceStatus");
+  let key="",identity="",account=null,busy=false,timer,repo="",token="",scope="";
+  const clear=()=>{key=identity=repo=token=scope="";account=null;clearTimeout(timer);};
+  const busyUI=value=>{busy=value;dialog.toggleAttribute("aria-busy",value);panel.inert=value;};
+  const action=(selector,fn)=>{
+    const b=$(selector);
+    if(!b)return;
+    b.onclick=async()=>{
+      if(busy)return;
+      clearTimeout(timer);busyUI(true);status.textContent="처리 중…";
+      try{await fn();if(status.textContent==="처리 중…")status.textContent="";}
+      catch(e){status.textContent=e.message;}
+      finally{busyUI(false);}
+    };
+  };
+  async function request(action,body={},credential=key){
+    if(!settings.code||identity!==settings.code)throw Error("연수 코드로 입장한 뒤 다시 열어 주세요.");
+    if(!/^[a-f0-9]{64}$/.test(credential))throw Error("64자리 개인 키를 확인하세요.");
+    const data=JSON.stringify({action,...body});
+    if(new Blob([data]).size>8388608)throw Error("인코딩 후 8MB를 넘습니다. 파일 선택을 줄여 주세요.");
+    const r=await fetch("/space/account",{method:"POST",redirect:"error",cache:"no-store",headers:{"Content-Type":"application/json",Authorization:"Bearer "+identity,"X-Mudex-Key":credential},body:data});
+    const result=await r.json().catch(()=>null);
+    if(!r.ok||!result)throw Error(result?.error||"저장소에 연결하지 못했습니다.");
+    return result;
+  }
+  $("#closeSpace").onclick=()=>{if(!busy)dialog.close();};
+  dialog.oncancel=e=>{if(busy)e.preventDefault();};
+  dialog.onclose=()=>{clearTimeout(timer);panel.replaceChildren();status.textContent="";};
+  document.querySelector("#openSpace").onclick=async()=>{
+    document.body.classList.remove("drawer");
+    if(identity!==settings.code)clear();
+    identity=settings.code;
+    dialog.showModal();
+    if(!key)return login();
+    home();await $("#refreshSpaces").onclick();
+  };
+  async function connect(k,name){
+    const result=await request(name?"create":"list",{name},k);
+    key=k;account=result;scope=(await digest(k)).slice(0,20);
+    if(!name)return home();
+    panel.innerHTML=`<h2>개인 키를 보관하세요</h2><p>다른 기기에서도 같은 키로 로그인합니다. 키를 잃어버리면 복구할 수 없습니다. 다른 사람에게 공유하지 마세요.</p>
+    <label>내 개인 키<input id="issuedKey" readonly value="${k}" spellcheck="false"></label>
+    <div class="cloudActions"><button id="copyKey">키 복사</button><button id="keySaved" class="solid">보관했어요</button></div>`;
+    action("#copyKey",async()=>{await navigator.clipboard.writeText(key);status.textContent="키를 복사했습니다. 비밀번호 관리자에 보관하세요.";});
+    action("#keySaved",home);
+  }
+  function login(){
+    panel.innerHTML=`<h2>내 프로젝트 보관함</h2>
+      <p>연수 코드로 입장한 뒤 개인 키로 로그인하세요. 이 탭을 새로 고치거나 닫으면 개인 키가 지워집니다.</p>
+      <label>개인 키<input type="password" autocomplete="off" id="accountKey" placeholder="발급받은 64자리 키"></label>
+      <button class="solid" id="loginAccount">로그인</button>
+      <hr><h3>처음 사용하시나요?</h3>
+      <label>계정 이름<input id="accountName" maxlength="60" placeholder="예) 나의 작업실"></label>
+      <button id="createAccount">개인 키 발급</button>`;
+    action("#loginAccount",()=>connect($("#accountKey").value.trim()));
+    action("#createAccount",()=>{
+      const name=$("#accountName").value.trim();
+      if(!name)throw Error("이름을 입력하세요.");
+      return connect(secret(),name);
+    });
+  }
+  const binding=id=>"mudex.sync."+scope+"."+id;
+  const bind=(id,p)=>localStorage.setItem(binding(id),JSON.stringify({id:p.id,rev:p.rev}));
+  async function refresh(id){
+    account=await request("list");
+    const p=account.projects.find(p=>p.id===id);
+    if(p)detail(p);else home();
+  }
+  function home(){
+    const job=state.job;
+    const files=(job?.files||[]).filter(f=>sourcePath(f.file));
+    const ref=job&&JSON.parse(localStorage.getItem(binding(job.id))||"null");
+    const linked=account.projects.find(p=>p.id===ref?.id);
+    const stale=linked&&linked.rev!==ref.rev;
+    const skipped=(job?.files.length||0)-files.length;
+    panel.innerHTML=`<div class="spaceBar"><b>${esc(account.name)}</b><button id="refreshSpaces">새로 고침</button><button id="spaceLogout">로그아웃</button></div>
+    ${job?`<h2>${esc(job.id)}</h2>
+    <p>선택한 파일을 비공개로 저장합니다. 대화·설정·숨김 파일은 제외합니다. 새 버전은 선택한 파일만 포함하며 기존 배포는 유지됩니다.</p>
+    ${stale?'<p class="attention">다른 기기에서 저장한 버전이 있습니다. 아래에서 새 버전을 열거나 별도 프로젝트로 저장하세요.</p>':""}
+    <details><summary id="spaceCount"></summary><div class="fileOptions">${files.map((f,i)=>`<label><input data-src="${i}" type="checkbox" checked>${esc(f.file)}<small>${Math.ceil(f.size/1024)} KB</small></label>`).join("")}</div></details>
+    <p>최대 160개 · 인코딩 후 8MB · 인증 정보와 개인정보는 선택하지 마세요.</p>
+    <div class="cloudActions">${linked?'<button id="saveAsSpace">별도 저장</button>':""}<button id="pushSpace" class="solid" ${!files.length||stale?"disabled":""}>${linked?"새 버전 저장":"보관함에 저장"}</button></div>`:'<p>코딩 프로젝트를 열면 이곳에서 저장할 수 있습니다.</p>'}
+    <hr><h3>내 프로젝트 <small>${account.projects.length} / 10</small></h3>
+    ${account.projects.map(p=>`<button class="remoteJob" data-space-id="${p.id}"><span>${esc(p.name)}<small>v${p.rev} · ${p.paths.length}개 · ${new Date(p.updated).toLocaleDateString("ko-KR")}</small></span><b>${p.building?"빌드 중":p.url?"배포 중":p.preview?"미리보기":"비공개"} ›</b></button>`).join("")||"<p>아직 저장한 프로젝트가 없습니다.</p>"}`;
+    panel.scrollTop=0;
+    action("#refreshSpaces",()=>refresh());
+    action("#spaceLogout",()=>{clear();identity=settings.code;login();});
+    for(const p of account.projects)action('[data-space-id="'+p.id+'"]',()=>detail(p));
+    if(!job)return;
+    const chosen=()=>Array.from(panel.querySelectorAll("[data-src]:checked"),b=>files[Number(b.dataset.src)]);
+    const update=()=>{$("#spaceCount").textContent="파일 선택 · "+chosen().length+"개 · 제외 "+(skipped+files.length-chosen().length)+"개";};
+    panel.querySelector("details").onchange=update;update();
+    async function push(link){
+      if(activeRuns().some(r=>r.id===job.id)||state.uploading||state.sending)throw Error("작업이 끝난 후 저장하세요.");
+      const list=chosen();
+      if(!list.length||list.length>160||list.reduce((n,f)=>n+f.size,0)>6291456)throw Error("1~160개, 원본 합계 6MB 이내로 선택하세요.");
+      if(link&&!confirm("보관함의 v"+link.rev+" 소스를 선택한 파일로 교체할까요? 이전 소스와 미리보기 링크는 사라집니다."))return;
+      const files=await Promise.all(list.map(f=>encode(job,f)));
+      const {project}=await request("save",{id:link?.id,rev:link?.rev,files,name:link?.name||job.id});
+      bind(job.id,project);await refresh(project.id);
+    }
+    action("#pushSpace",()=>push(linked));action("#saveAsSpace",()=>push(null));
+  }
+  function detail(p){
+    clearTimeout(timer);
+    const {id,rev}=p;
+    const built=p.paths.includes("package.json");
+    const link=(name,url)=>`<a id="${name}" target="_blank" rel="noreferrer" href="${esc(url)}">${name==="liveLink"?"배포 사이트 열기":"미리보기 열기"} ↗</a><button id="copy${name}">주소 복사</button>`;
+    panel.innerHTML=`<div class="spaceBar"><button id="spaceBack">‹ 보관함</button><button id="reloadSpace">상태 확인</button></div>
+      <h2>${esc(p.name)}</h2><p>v${rev} · ${new Date(p.updated).toLocaleString("ko-KR")} · ${built?"React / Next.js":"정적 웹앱"}</p>
+      <details><summary>저장된 파일 · ${p.paths.length}개</summary><pre>${p.paths.map(esc).join("\n")}</pre></details>
+      <div class="cloudActions"><button id="pullSpace">이 기기에 사본 열기</button></div>
+      ${built?`<hr><h3>격리 빌드</h3><p>비공개 GitHub 저장소의 Actions에서 Vite 또는 Next.js를 정적 파일로 빌드합니다. 서버 기능은 지원하지 않습니다. 실행 비용이 발생할 수 있습니다.</p>
+      ${p.building?'<p>빌드 중 · 완료 시 미리보기 링크가 생깁니다.</p><button id="cancelBuild">결과 수신 중단</button>':`<details ${!p.preview?"open":""}><summary>GitHub 실행 환경</summary>
+      <p>초기 커밋이 있는 전용 비공개 저장소를 사용하세요. 토큰은 이 탭에서 GitHub에만 전달합니다. 최초 설정에는 Contents와 Workflows 쓰기, 이후에는 Contents 읽기와 Actions 쓰기가 필요합니다.</p>
+      <label>전용 저장소<input id="buildRepo" value="${esc(repo)}" placeholder="소유자/저장소"></label>
+      <label>GitHub 토큰<input type="password" autocomplete="off" id="buildToken" placeholder="${token?"이 탭에 연결됨":"github_pat_…"}"></label>
+      <div class="cloudActions"><a href="/mudex-build.yml" target="_blank" rel="noreferrer">워크플로 보기</a><button id="buildSpace">빌드 시작</button></div></details>`}
+      ${repo?`<a href="https://github.com/${esc(repo)}/actions" target="_blank" rel="noreferrer">Actions 기록 ↗</a>`:""}
+      ${p.error?`<p class="attention">${esc(p.error)}</p>`:""}`:""}
+      <hr><h3>24시간 미리보기</h3>
+      <p>${p.preview?new Date(p.until).toLocaleString("ko-KR")+"까지 · ":""}주소를 아는 사람은 누구나 볼 수 있습니다.</p>
+      <div class="cloudActions">${p.preview?link("previewLink",p.preview)+'<button id="revokePreview">링크 닫기</button>':'<button id="makePreview">미리보기 만들기</button>'}</div>
+      <hr><h3>공개 배포 ${p.url?"· v"+p.published:""}</h3>
+      <p>배포를 중단할 때까지 같은 주소를 사용합니다. ${built?"빌드한 정적 결과만 공개합니다.":"공개할 파일을 먼저 확인하세요."}</p>
+      ${!built?`<details><summary>공개 대상 파일</summary><pre>${p.paths.filter(path=>siteType(path)).map(esc).join("\n")}</pre></details>`:""}
+      <div class="cloudActions">${p.url?link("liveLink",p.url)+'<button id="stopSpace">배포 중단</button>':""}
+      <button class="solid" id="releaseSpace">v${rev} 배포</button></div>
+      <hr><button class="danger" id="deleteSpace">보관함에서 삭제</button>`;
+    panel.scrollTop=0;
+    const run=async name=>{await request(name,{id,rev});await refresh(id);};
+    action("#spaceBack",()=>refresh());
+    action("#reloadSpace",()=>refresh(id));
+    action("#pullSpace",async()=>{
+      const result=await request("load",{id});
+      const files=result.files.map(f=>({path:f.path,content:Uint8Array.from(atob(f.data),c=>c.charCodeAt(0))}));
+      const local=await saveProject(result.project.name,files);
+      bind(local,result.project);dialog.close();
+    });
+    action("#makePreview",()=>run("preview"));
+    action("#revokePreview",()=>run("revoke"));
+    action("#releaseSpace",()=>{if(confirm(p.name+" v"+rev+"을 외부에 공개할까요? 링크로 누구나 접근할 수 있습니다."))return run("deploy");});
+    action("#stopSpace",()=>{if(confirm("기존 배포 주소를 닫을까요?"))return run("unpublish");});
+    action("#deleteSpace",async()=>{if(confirm("클라우드 소스와 링크를 모두 삭제할까요? 이 기기의 파일은 유지됩니다.")){await request("delete",{id,rev});await refresh();}});
+    action("#copypreviewLink",async()=>{await navigator.clipboard.writeText(p.preview);status.textContent="주소를 복사했습니다.";});
+    action("#copyliveLink",async()=>{await navigator.clipboard.writeText(p.url);status.textContent="주소를 복사했습니다.";});
+    action("#cancelBuild",()=>{if(confirm("빌드 결과 수신을 중단할까요? 실행 중인 Actions는 GitHub에서 중지하세요."))return run("cancel");});
+    action("#buildSpace",async()=>{
+      const credential=$("#buildToken").value.trim()||token;
+      const client=await buildClient($("#buildRepo").value,credential);
+      if(!client.exists){
+        if(!confirm(client.repo+"의 "+client.branch+" 브랜치에 .github/workflows/mudex-build.yml 파일을 새 커밋으로 추가할까요? 기존 워크플로가 실행될 수 있습니다."))return;
+        await client.install();
+      }
+      repo=client.repo;token=credential;
+      if(!confirm(repo+" Actions에 v"+rev+" 전체 소스의 15분 접근 권한을 주고 빌드할까요? 완료 시 24시간 미리보기 링크가 생깁니다."))return;
+      const ticket=secret();
+      const result=await request("build",{id,rev,ticketHash:await digest("Bearer "+ticket)});
+      try{await client.dispatch(result.endpoint,ticket);}
+      catch(e){await request("cancel",{id,rev});throw Error(e.message+" 워크플로 등록 직후라면 잠시 후 다시 시작하세요.");}
+      await refresh(id);
+    });
+    if(p.building)timer=setTimeout(()=>{if(dialog.open&&!busy)$("#reloadSpace")?.click();},12000);
+  }
+}
