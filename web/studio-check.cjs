@@ -31,13 +31,13 @@ async function main() {
     });
     await page.addInitScript(() => {
       if (window !== top) return;
-      if (!localStorage.getItem("mudex.settings")) localStorage.setItem("mudex.settings",JSON.stringify({code:"test",model:"gpt-5-mini",effort:"high"}));
+      if (!localStorage.getItem("mudex.settings")) localStorage.setItem("mudex.settings",JSON.stringify({code:"test",model:"gpt-5-mini",effort:"low"}));
     });
     await page.goto("http://127.0.0.1:"+server.address().port);
     const shot = name => page.screenshot({path:path.join(require("os").tmpdir(),name+".png")});
     await page.waitForSelector("#model");
     await page.waitForSelector("#imageModel option",{state:"attached"});
-    assert.equal(await page.locator("#model").textContent(),"GPT-6.1 Terra");
+    assert.equal(await page.locator("#model").textContent(),"GPT-6.1 Terra · High");
     assert.equal(await page.locator("select#model").count(),0);
     await shot("mudex-home");
     const cloudCalls = [];
@@ -60,13 +60,14 @@ async function main() {
     await page.fill("#githubToken","fake-test-token");
     await page.click("#connectGit");
     await page.click("#chooseSource");
-    assert.equal(await page.locator("#remoteModel").textContent(),"GPT-6.1 Terra");
+    assert.equal(await page.locator("#remoteModel").textContent(),"GPT-6.1 Terra · High");
     assert.equal(await page.locator("select#remoteModel").count(),0);
     await page.fill("#taskPrompt","클라우드 확인");
     await page.check("#pickFiles input[type=checkbox]");
     await shot("mudex-cloud");
     await page.click("#submitTask");
     await page.waitForSelector(".remoteJob");
+    assert.equal(cloudCalls[0].effort,"high");
     assert.equal(cloudCalls[0].model,"gpt-6.1-terra");
     assert.equal(cloudCalls[0].files[0].content,"hello");
     assert(!JSON.stringify(cloudCalls).includes("fake-test-token"));
@@ -92,6 +93,7 @@ async function main() {
     await page.click("#send");
     await page.waitForSelector(".job.on");
     await page.getByText("완료",{exact:true}).first().waitFor();
+    assert.equal(calls[0].reasoning.effort,"high");
     assert.equal(calls[0].model,"gpt-6.1-terra");
     assert.match(JSON.stringify(calls[0].input),/example.org.*|https:/);
     assert.match(JSON.stringify(calls[0].input),/적용 스킬/);
@@ -107,6 +109,7 @@ async function main() {
     await page.getByText("완료",{exact:true}).first().waitFor();
     assert(JSON.stringify(calls[1].input).includes("Veo"));
     assert(!JSON.stringify(calls[1].input).includes("my-check"));
+    assert.equal(calls[1].reasoning.effort,"high");
     assert(calls[1].tools.some(t=>t.name==="trim"));
     assert(!calls[1].tools.some(t=>t.name==="check_page"));
     await page.reload();

@@ -1,6 +1,6 @@
 export const DEFAULT_MODEL = "gpt-6.1-terra";
-export const MODEL_LABEL = "GPT-6.1 Terra";
-export const DEFAULT_EFFORT = "medium";
+export const MODEL_LABEL = "GPT-6.1 Terra · High";
+export const DEFAULT_EFFORT = "high";
 export const terraAvailable = models => !Array.isArray(models) || models.includes(DEFAULT_MODEL);
 
 export function keyError(error) {

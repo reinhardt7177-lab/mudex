@@ -11,14 +11,15 @@ const env = { TASKS:{idFromName:name=>name,get(name){
   }
   return jobs.get(name);
 }}};
-let ran=0;
+let ran=0, sentEffort;
 global.fetch = async(url,opts)=>{
   if(url.endsWith('/status')) return Response.json({models:['gpt-5-mini','gpt-6.1-terra']});
   ran++;
+  sentEffort=JSON.parse(opts.body).reasoning.effort;
   assert.match(opts.body,/abc.js/);
   return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({summary:'ok',files:[{path:'abc.js',content:'test'}]})}]}]});
 };
-const id=crypto.randomUUID(), data={model:'gpt-6.1-terra',prompt:'fix',files:[{path:'abc.js',content:'before'}]};
+const id=crypto.randomUUID(), data={model:'gpt-6.1-terra',prompt:'fix',effort:'low',files:[{path:'abc.js',content:'before'}]};
 const run=(method='GET',body,code='test')=>cloudRequest(new Request('https://example.org/cloud/'+id,{method,headers:{Authorization:code?'Bearer '+code:'','Content-Type':'application/json'},body:body&&JSON.stringify(body)}),env);
 assert.equal((await run('POST',data,'')).status,401);
 assert.equal((await run('POST',{...data,model:'gpt-5-mini'})).status,400);
@@ -30,6 +31,7 @@ assert.equal((await run('GET',null,'other')).status,404);
 await job.alarm();
 const final=await (await run()).json();
 assert.equal(final.state,'done');
+assert.equal(sentEffort,'high');
 assert.equal(final.files[0].content,'test');
 assert(!JSON.stringify(final).includes('before'));
 assert.equal(ran,1);
