@@ -125,6 +125,13 @@ export class Workspace {
     run.finally(() => { if (writeQueue.get(key) === run) writeQueue.delete(key); }).catch(() => {});
     return run;
   }
+  async removeFile(rel) {
+    const parts=clean(rel);
+    const dir=await walkDir(await this.base(),parts.slice(0,-1));
+    const file=parts.at(-1);
+    await dir.getFileHandle(file);
+    await dir.removeEntry(file);
+  }
   async remove(rel) {
     const ps = clean(rel);
     const parent = await walkDir(await this.base(), ps.slice(0, -1));

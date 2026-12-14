@@ -1,3 +1,5 @@
+import { saveSource,readSource,forgetSource,pruneSources } from "./task-sources.js";
+import { mergeFiles,changesOf,diffView } from "./versions.js";
 import { DEFAULT_MODEL, DEFAULT_EFFORT, MODEL_LABEL, terraAvailable } from "./models.js";
 import { github, repoName } from "./github.js";
 import { validPath } from "./paths.js";
@@ -9,7 +11,15 @@ const encode=encodeURIComponent;
 const textFile=async(id,file)=>({path:file.path,content:await (await fileBlob(id,file.path)).text()});
 const pretty=n=>Math.ceil(n/1024)+" KB";
 
-export function setupCloud({state,esc,context,saveProject,icon}) {
+export function setupCloud({state,esc,context,saveProject,applyProject,icon}) {
+  pruneSources().catch(()=>{});
+  const price=n=>"$"+Number(n).toFixed(4);
+  const costText=t=>t.cost==null?"":("이번 "+price(t.cost)+" · 누적 "+price((t.priorCost||0)+t.cost));
+  function updateTask(item,result){
+    item.state=result.state;
+    if(result.cost!=null)item.cost=Number(result.cost);
+    if(item.state==="expired")forgetSource(item.id).catch(()=>{});
+  }
   const d=document.createElement("dialog");
   d.className="cloudPanel";
   d.setAttribute("aria-label","클라우드 작업");
@@ -110,11 +120,23 @@ export function setupCloud({state,esc,context,saveProject,icon}) {
       });
     });
   }
+  async function submit(prompt,inputs,source,parent=null,previous=""){
+    if(!prompt.trim())throw Error("작업 요청을 입력하세요.");
+    if(inputs.length>16)throw Error("파일이 16개를 초과했습니다. 프로젝트로 저장한 뒤 필요한 파일을 선택하세요.");
+    const item={id:crypto.randomUUID(),title:prompt.split("\n")[0].slice(0,68),meta:source.meta,model:DEFAULT_MODEL,at:Date.now(),state:"queued",
+      priorCost:parent?(parent.priorCost||0)+(parent.cost||0):0, parent:parent?.id,version:(parent?.version||0)+1};
+    const data={prompt:previous?"이전 작업 요약(참고용)\n"+previous.slice(0,1600)+"\n\n후속 요청\n"+prompt:prompt,model:DEFAULT_MODEL,effort:DEFAULT_EFFORT,files:inputs};
+    if(new Blob([JSON.stringify(data)]).size>128000)throw Error("요청 전체가 128KB를 넘습니다. 파일을 줄여 주세요.");
+    await saveSource(item.id,{...source,inputs});
+    try{await request(item.id,"POST",data);}
+    catch(e){await forgetSource(item.id);throw e;}
+    tasks.unshift(item);store();navigate("tasks");
+  }
   function compose(){
     const job=state.job;
     const local=(job?.files||[]).filter(f=>validPath(f.file)&&f.size<120000).map(f=>({path:f.file,size:f.size}));
     body.innerHTML=`<h2>클라우드에서 작업하기</h2>
-      <p>선택한 파일과 요청을 서버로 보냅니다. 탭을 닫아도 AI가 계속 작업합니다. 결과는 완료 후 24시간 동안 보관합니다.</p>
+      <p>선택한 파일과 요청을 서버로 보냅니다. 비교용 원본은 이 브라우저에 저장합니다. 탭을 닫아도 AI가 계속 작업합니다. 결과는 완료 후 24시간 동안 보관합니다.</p>
       ${context.images.length?'<p>이미지는 일반 대화에서만 전송됩니다. 클라우드에는 선택한 텍스트 파일만 보냅니다.</p>':""}
       <label>작업 요청<textarea id="taskPrompt" rows="4" placeholder="구현할 기능이나 검토할 내용을 적어 주세요."></textarea></label>
       <div class="sourceRow"><label>소스<select id="source">${connected?`<option value="git">${esc(connected.meta.repo)} · ${esc(connected.meta.branch)}</option>`:""}${job?`<option value="local">${esc(job.id)}</option>`:""}<option value="none">빈 프로젝트</option></select></label>
@@ -155,14 +177,9 @@ export function setupCloud({state,esc,context,saveProject,icon}) {
       if(!prompt)throw Error("작업 요청을 적어 주세요.");
       if(chosen.length>16||chosen.reduce((s,f)=>s+f.size,0)>120000)throw Error("파일은 16개, 합계 120KB까지 선택하세요.");
       if (!terraAvailable(state.st?.relay?.models)) throw Error("사용 가능한 대화 모델이 없습니다. 강사님께 알려 주세요.");
-      const model=DEFAULT_MODEL, effort=DEFAULT_EFFORT;
       const meta=source.value==="git"?connected.meta:null;
       const inputs=await Promise.all(chosen.map(f=>meta?github(token).read(meta,f):textFile(job.id,f)));
-      const item={id:crypto.randomUUID(),title:prompt.split("\n")[0].slice(0,68),meta,model,at:Date.now(),state:"queued"};
-      const data={prompt,model,effort,files:inputs};
-      if(new Blob([JSON.stringify(data)]).size>128000)throw Error("요청 전체가 128KB를 넘습니다. 파일을 줄여 주세요.");
-      await request(item.id,"POST",data);
-      tasks.unshift(item);store();navigate("tasks");
+      await submit(prompt,inputs,{meta,project:source.value==="local"?job.id:null,base:inputs});
     });
   }
   function historyPage(){
@@ -170,7 +187,7 @@ export function setupCloud({state,esc,context,saveProject,icon}) {
     action("#another",()=>navigate("new"));
     const generation=epoch;
     const draw=()=>{
-      $("#remoteJobs").innerHTML=tasks.map((t,i)=>`<button class="remoteJob" data-task="${i}"><span>${esc(t.title)}<small>${esc(t.meta?.repo||t.model)} · ${new Date(t.at).toLocaleString("ko-KR")}</small></span><b>${statuses[t.state]||"확인 중"}</b></button>`).join("");
+      $("#remoteJobs").innerHTML=tasks.map((t,i)=>`<button class="remoteJob" data-task="${i}"><span>${t.version>1?"v"+Number(t.version)+" · ":""}${esc(t.title)}<small>${esc(t.meta?.repo||t.model)} · ${new Date(t.at).toLocaleString("ko-KR")}</small><small>${costText(t)}</small></span><b>${statuses[t.state]||"확인 중"}</b></button>`).join("");
       for(const b of body.querySelectorAll("[data-task]")) action('[data-task="'+b.dataset.task+'"]',()=>detail(tasks[+b.dataset.task]));
     };
     draw();
@@ -178,7 +195,7 @@ export function setupCloud({state,esc,context,saveProject,icon}) {
       const pending=tasks.filter(t=>["queued","running"].includes(t.state));
       if(!pending.length)return;
       try{
-        await Promise.all(pending.map(async t=>{t.state=(await request(t.id)).state;}));
+        await Promise.all(pending.map(async t=>{updateTask(t,await request(t.id));}));
         if(generation!==epoch)return;
         draw();store();timer=setTimeout(update,4000);
       }catch(e){if(generation===epoch)err(e.message);}
@@ -188,25 +205,51 @@ export function setupCloud({state,esc,context,saveProject,icon}) {
   async function detail(item){
     const result=await request(item.id);
     epoch++;clearTimeout(timer);
-    item.state=result.state;store();
-    const files=result.files||[];
-    const meta=item.meta;
-    body.innerHTML=`<h2>${esc(item.title)}</h2><p>${statuses[item.state]} · ${esc(item.model)} ${result.cost!=null?" · $"+Number(result.cost).toFixed(4):""}</p>
+    updateTask(item,result);store();
+    const source=item.state==="done"?await readSource(item.id):null;
+    const files=result.files||[],meta=item.meta;
+    const current=mergeFiles(source?.inputs||[],files);
+    const changes=changesOf(source?.base||[],current);
+    const canContinue=!!source && current.length<=16;
+    body.innerHTML=`<h2>${esc(item.title)}</h2><p>v${Number(item.version||1)} · ${statuses[item.state]} · ${esc(item.model)} ${costText(item)}</p>
       <p class="summary">${esc(result.summary||"작업 기록에서 진행 상황을 확인하세요.")}</p>
-      ${files.map(f=>`<details class="change"><summary>${esc(f.path)}</summary><pre>${esc(f.content)}</pre></details>`).join("")}
+      ${item.parent && tasks.some(t=>t.id===item.parent)?'<button id="parentTask">이전 버전 열기</button>':""}
+      ${item.state==="done"&&!source?"<p>이 브라우저에 비교 원본이 없습니다. 결과 파일만 저장할 수 있습니다.</p>":""}
+      ${changes.length?`<h3>원본 대비 변경 · ${changes.length}개</h3>`:""}
+      ${changes.map((c,k)=>`<div class="pickChange"><input type="checkbox" data-pick="${k}" aria-label="${esc(c.path)} 선택" checked>${diffView(c,esc)}</div>`).join("")}
       ${meta?`<p>${esc(meta.repo)} · ${esc(meta.branch)} · ${esc(meta.sha.slice(0,7))}</p>`:""}
-      <div class="cloudActions"><button id="deleteTask">삭제</button>${files.length?'<button id="saveFiles">새 프로젝트로 저장</button>':""}
-      ${files.length && meta && !item.pr?'<button class="solid" id="createPull">초안 PR 만들기</button>':""}
+      ${source?.project?`<p>원본 프로젝트 · ${esc(source.project)}</p>`:""}
+      ${canContinue?`<details class="follow"><summary id="continueTask">이어서 수정</summary><textarea id="followText" rows="3" placeholder="이번 결과에서 바꿀 부분을 적어 주세요"></textarea><p>현재 버전 전체 파일 ${current.length}개와 요약을 보냅니다. 새 버전이 생기며 사용료가 추가됩니다.</p><button id="sendFollow" class="solid">다음 버전 만들기</button></details>`:""}
+      <div class="cloudActions"><button id="deleteTask">삭제</button>${current.length?'<button id="saveFiles">새 프로젝트로 저장</button>':""}
+      ${changes.length && source?.project?'<button id="applyFiles" class="solid">원본에 선택 적용</button>':""}
+      ${changes.length && meta && !item.pr?'<button class="solid" id="createPull">초안 PR 만들기</button>':""}
       ${item.pr?.startsWith("https://github.com/")?`<a href="${esc(item.pr)}" target="_blank" rel="noreferrer">PR 열기 ↗</a>`:""}</div>`;
+    body.scrollTop=0;
+    const selected=()=>Array.from(body.querySelectorAll("[data-pick]:checked"),b=>changes[Number(b.dataset.pick)]);
+    const checkedFiles=()=>selected().map(c=>({path:c.path,content:c.after}));
+    action("#parentTask",()=>detail(tasks.find(t=>t.id===item.parent)));
+    action("#sendFollow",()=>submit($("#followText").value.trim(),current,source,item,result.summary));
+    action("#applyFiles",async()=>{
+      const chosen=selected();
+      if(!chosen.length)throw Error("변경 파일을 선택하세요.");
+      if(!confirm(source.project+"에 선택한 파일을 적용할까요? 변경 기록에서 복원할 수 있습니다.\n"+chosen.map(c=>c.path).join("\n")))return;
+      await applyProject(source.project,chosen);d.close();
+    });
     action("#deleteTask",async()=>{
       if(!confirm("클라우드 기록과 결과를 삭제할까요? 이미 시작한 AI 요청에는 비용이 발생할 수 있습니다."))return;
-      await request(item.id,"DELETE");tasks=tasks.filter(t=>t!==item);store();navigate("tasks");
+      await request(item.id,"DELETE");await forgetSource(item.id);tasks=tasks.filter(t=>t!==item);store();navigate("tasks");
     });
-    action("#saveFiles",async()=>{await saveProject(item.title,files);d.close();});
+    action("#saveFiles",async()=>{
+      const snapshot=mergeFiles(source?.base||[],checkedFiles());
+      if(!snapshot.length)throw Error("저장할 파일을 선택하세요.");
+      await saveProject(item.title,snapshot,source?.project);d.close();
+    });
     action("#createPull",async()=>{
+      const chosen=checkedFiles();
+      if(!chosen.length)throw Error("파일을 선택하세요.");
       if(!token)throw Error("GitHub 탭에서 쓰기 권한이 있는 토큰으로 연결한 뒤 작업 기록을 다시 열어 주세요.");
-      if(!confirm(meta.repo+" → "+meta.branch+"에 대한 새 브랜치와 초안 PR을 만들까요? 같은 경로의 파일은 브랜치에서 전체 교체됩니다.\n"+files.map(f=>f.path).join("\n")))return;
-      item.pr=await github(token).pull(meta,item.title,files);
+      if(!confirm(meta.repo+" → "+meta.branch+"에 대한 새 브랜치와 초안 PR을 만들까요? 같은 경로의 파일은 브랜치에서 전체 교체됩니다.\n"+chosen.map(f=>f.path).join("\n")))return;
+      item.pr=await github(token).pull(meta,item.title,chosen);
       store();await detail(item);
     });
   }

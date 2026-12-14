@@ -1,3 +1,6 @@
+import {validPath} from "./paths.js";
+import {diffView, totalCost} from "./versions.js";
+import {projectHistory, reviseProject} from "./backend.js";
 import { mountPreview } from "./preview.js";
 import { setupCloud } from "./cloud-ui.js";
 // 무덱스 화면(웹판). /api와 실시간 이벤트는 backend.js가 브라우저 안에서 받아 처리한다.
@@ -138,12 +141,28 @@ $("#quickFolder").onclick = openFolder;
 for (const [id, symbol] of Object.entries({homeBtn:"home",openCloud:"cloud",openGit:"branch",cloudNew:"cloud",quickGit:"branch",quickCloud:"cloud",quickFolder:"folder",addUrl:"link",skills:"layers"})) {
   $("#"+id).insertAdjacentHTML("afterbegin",icon(symbol,16));
 }
-setupCloud({state:S,esc,context,icon,async saveProject(title,files) {
+setupCloud({state:S,esc,context,icon,async applyProject(id,changes) {
+  if(S.sending||S.running||S.uploading)throw Error("현재 작업 종료 후 적용하세요.");
+  await reviseProject(id,{changes});
+  await refreshState();
+  await switchRoom(roomFor(id),id);
+  toast("선택한 변경을 적용했습니다.");
+},async saveProject(title,files,sourceId) {
   if (S.sending || S.running || S.uploading) throw Error("현재 작업이 끝난 뒤 저장하세요.");
+  const { Workspace,listProjects } = await import("./opfs.js");
+  const extras=[];
+  if(sourceId && (await listProjects()).includes(sourceId)){
+    const src=new Workspace(sourceId), supplied=new Set(files.map(f=>f.path));
+    const entries=await src.list("",{skip:[".mudex","node_modules",".git","tmp","review"]});
+    const extra=entries.filter(f=>!f.dir&&!supplied.has(f.path)&&(validPath(f.path)||
+      (!f.path.split("/").some(p=>p.startsWith("."))&&/\.(png|jpg|jpeg|webp|gif|svg|mp3|wav|ogg|woff2?|ttf|mp4|webm)$/i.test(f.path))));
+    if(extra.length && confirm("원본의 다른 소스와 미디어 "+extra.length+"개도 브라우저에 복사할까요? 취소하면 선택한 소스와 결과만 저장합니다.")){
+      for(const f of extra)extras.push({path:f.path,content:await src.file(f.path)});
+    }
+  }
   const {id}=await api("POST","/api/jobs",{name:title,room:"code"});
-  const { Workspace } = await import("./opfs.js");
   const workspace=new Workspace(id);
-  for (const file of files) await workspace.write(file.path,file.content);
+  for (const file of [...files,...extras]) await workspace.write(file.path,file.content);
   await refreshState();
   await switchRoom("code",id);
   toast("변경 파일을 새 코딩 프로젝트에 저장했어요.");
@@ -388,7 +407,8 @@ function renderEvent(e, live) {
     case "user": S.runCost = 0; S.plan = null; renderPlan(); $(".hint", col)?.remove(); addEl(`<div class="you">${(e.images||[]).map(name=>`<img class="chatShot" src="${fileUrl(name)}" alt="${esc(name)}" data-zoom="${fileUrl(name)}">`).join("")}${esc(e.text)}</div>`); break;
     case "assistant": addEl(`<div class="say">${md(e.text)}</div>`); break;
     case "plan": S.plan = e; renderPlan(); break;
-    case "cost": S.runCost += e.cost_usd ?? 0; if (e.remaining_usd != null && S.st?.relay) S.st.relay.remaining_usd = e.remaining_usd; renderFoot(); break;
+    case "verification": addEl(`<div class="audit"><b>${esc(e.text)}</b>${(e.issues??[]).slice(0,3).map(i=>`<div>${esc(i)}</div>`).join("")}</div>`); break;
+    case "cost": S.runCost += Number(e.cost_usd) || 0; if (e.remaining_usd != null && S.st?.relay) S.st.relay.remaining_usd = e.remaining_usd; renderFoot(); break;
     case "tool_call": renderToolCall(e); break;
     case "tool_result": renderToolResult(e); updGroup(S.cards.get(e.id)?.card?.closest(".tgroup")); break;
     case "ask": renderAsk(e, live); break;
@@ -683,8 +703,10 @@ function renderFoot() {
   const rl = S.st?.relay;
   // 이번 지시 비용은 쓴 돈이 있을 때만(일이 없을 때 '$0.0000'이 남지 않게)
   const cost = S.runCost > 0 || S.running ? `이번 지시 <b style="color:var(--sub)">${krw(S.runCost)}</b> ($${S.runCost.toFixed(4)})` : "";
+  const amount=Number(S.job?.pastCost||0)+totalCost(S.job?.events||[]);
+  const cumulative=amount>0 ? `프로젝트 누적 <b>${krw(amount)}</b> ($${amount.toFixed(4)})` : "";
   const left = rl && !rl.error && !rl.cohort ? `남은 한도 $${rl.remaining_usd.toFixed(2)}` : "";
-  $("#foot").innerHTML = S.jobId ? `<span>Enter 보내기 · Shift+Enter 줄바꿈<span class="dnd"> · 파일은 이 칸에 끌어다 놓기</span></span><span class="fc" style="margin-left:auto">${[cost, left].filter(Boolean).join(" · ")}</span>` : "";
+  $("#foot").innerHTML = S.jobId ? `<span>Enter 보내기 · Shift+Enter 줄바꿈<span class="dnd"> · 파일은 이 칸에 끌어다 놓기</span></span><span class="fc" style="margin-left:auto">${[cost, cumulative, left].filter(Boolean).join(" · ")}</span>` : "";
 }
 function renderSend() {
   const b = $("#send");
@@ -796,7 +818,30 @@ function renderRight() {
       const before = edit ? `<pre class="old">${esc(args.old_text)}</pre>` : "";
       changes.push(`<details class="change"><summary>${label} · ${esc(args.path)}</summary>${before}<pre>${esc(edit ? args.new_text : args.content)}</pre></details>`);
     }
-    rb.innerHTML = changes.reverse().join("") || '<div class="muted">아직 기록된 코드 변경이 없어요.</div>';
+    const panel=document.createElement("div");
+    rb.replaceChildren(panel);
+    const id=S.jobId;
+    projectHistory(id).then(list=>{
+      if(!panel.isConnected)return;
+      if(!list.length){
+        panel.innerHTML=changes.reverse().join("") || '<div class="muted">아직 기록된 코드 변경이 없어요.</div>';
+        return;
+      }
+      panel.innerHTML='<div class="sec-t">버전 기록 · 최근 30개</div>'+list.map((v,i)=>
+        `<section class="revision"><header>${esc(v.title)}<time>${new Date(v.at).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}</time></header>${v.changes.map((c,k)=>diffView(c,esc,`<button class="btn ghost" data-restore="${i},${k}">${c.before===null?"파일 생성 취소":"이 변경 되돌리기"}</button>`)).join("")}</section>`).join("");
+      for(const btn of panel.querySelectorAll("[data-restore]"))btn.onclick=async()=>{
+        if(S.running||S.uploading||S.sending)return toast("작업이 끝난 뒤 복원하세요.");
+        const [i,k]=btn.dataset.restore.split(","),v=list[i],c=v.changes[k];
+        if(!confirm(c.path+(c.before===null?" 파일을 삭제하고 생성 전으로 되돌릴까요?":" 파일을 이 변경 직전으로 되돌릴까요?")))return;
+        btn.disabled=true;
+        try{
+          await reviseProject(id,{id:v.id,path:c.path});
+          if(S.jobId===id){S.previewFile=null;await refreshJob();}
+          toast("복원했어요. 복원도 변경 기록에서 되돌릴 수 있습니다.");
+        }catch(e){toast(e.message,5000);}
+        finally{btn.disabled=false;}
+      };
+    }).catch(e=>{panel.textContent=e.message;});
   } else if (S.tab === "term") {
     rb.innerHTML = S.term.length ? S.term.map((t) => `<div class="termcard"><div class="th"><span class="mono">$ ${esc(t.command)}</span><span class="${t.exit_code === 0 ? "ok" : ""}" style="${t.exit_code === 0 ? "" : "color:var(--amber)"}">${t.killed ? esc(t.killed) : `코드 ${t.exit_code}`}</span></div>${t.output?.trim() ? `<pre>${esc(t.output.trim())}</pre>` : ""}</div>`).join("")
       : `<div class="muted">에이전트가 실행한 명령과 결과가 여기에 쌓입니다.</div>`;
@@ -1187,7 +1232,7 @@ async function sendOnce(fromKey) {
     await refreshState(); context.clear(); $("#input").value = ""; await openJob(id);
   }
   context.clear(); $("#input").value = ""; autosize();
-  try { await api("POST", `/api/jobs/${encodeURIComponent(S.jobId)}/run`, { text: message, images, imageModel: $("#imageModel").value }); }
+  try { await api("POST", `/api/jobs/${encodeURIComponent(S.jobId)}/run`, { text: message, images, autoFix:room==="code" && $("#autoFix").checked, imageModel: $("#imageModel").value }); }
   catch (e) { toast(e.message); $("#input").value = t; context.restore(attached); autosize(); }
 }
 function autosize() { const t = $("#input"); t.style.height = "auto"; t.style.height = Math.min(180, t.scrollHeight) + "px"; }
@@ -1271,6 +1316,8 @@ async function takeCodeFromUrl() {
 }
 
 // ---------- 묶기 ----------
+$("#autoFix").checked=localStorage.getItem("mudex.fix")!=="off";
+$("#autoFix").onchange=e=>localStorage.setItem("mudex.fix",e.target.checked?"on":"off");
 $("#newJob").onclick = newJob;
 if ($("#openFolder")) $("#openFolder").onclick = openFolder;
 document.addEventListener("keydown", (e) => { if (e.ctrlKey && e.key.toLowerCase() === "o") { e.preventDefault(); openFolder(); } });

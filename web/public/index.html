@@ -42,6 +42,7 @@
         <div id="context"></div>
         <textarea id="input" rows="1" placeholder="무엇을 만들까요?  예) 우리 반 퀴즈 웹페이지 만들어 줘 · 힉스필드로 5초 장면 만들어 줘"></textarea>
         <div class="engines">
+          <label class="checkFix" title="웹페이지 실행 오류가 남으면 AI에 한 번 더 요청합니다. 추가 사용료가 발생할 수 있습니다."><input type="checkbox" id="autoFix" checked> 오류 자동 수정 1회 · 추가 비용</label>
           <label hidden>이미지 <select aria-label="이미지 엔진" id="imageModel"></select></label>
           <label hidden>영상 <select aria-label="희망 영상 모델" id="videoModel" title="힉스필드에서 사용 가능 여부를 확인한 후 생성합니다"><option value="">자동 선택</option><option>Kling</option><option>Veo</option><option>Seedance</option></select></label>
         </div>

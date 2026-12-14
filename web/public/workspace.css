@@ -123,3 +123,29 @@ body[data-studio] .home .mobileNav { left:auto }
 #previewProblem[hidden]{display:none}
 #previewProblem { overflow-wrap:anywhere; max-height:160px; overflow:auto }
 #previewProblem button { margin:6px }
+
+body[data-studio=video] .checkFix { display:none }
+.checkFix { display:flex; gap:5px; align-items:center; cursor:pointer }
+#autoFix { accent-color:var(--mint) }
+.foot { flex-wrap:wrap; gap:4px }
+.foot .fc { white-space:normal; overflow-wrap:anywhere }
+.audit { padding:9px 12px; border-left:2px solid var(--mint); color:var(--sub); font-size:13px; overflow-wrap:anywhere }
+.audit div { color:var(--muted); margin-top:5px }
+.revision { border-top:1px solid var(--line); padding:14px 0 }
+.revision header { display:flex; justify-content:space-between; font-size:13px; color:var(--sub); gap:8px; overflow-wrap:anywhere }
+.revision time { color:var(--muted); font-size:12px; white-space:nowrap }
+.revision .change { border:0; padding:10px 0 }
+.change .plus { color:#49ae7f }
+.change .minus { color:#e37275 }
+.diffLines { max-height:45vh; overflow:auto; margin-block:10px; border-radius:8px; font:12px/1.65 var(--mono) }
+.diffLine { display:grid; grid-template-columns:34px 34px minmax(0,1fr); padding:3px 4px; gap:4px }
+.diffLine i { text-align:right; font-style:normal; color:var(--muted); user-select:none }
+.diffLine code { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit }
+.diffLine.add { background:#36bf8121 }
+.diffLine.del { background:#ee576121 }
+
+.pickChange { display:grid; grid-template-columns:20px minmax(0,1fr); align-items:start }
+.pickChange input { margin-top:16px; accent-color:var(--mint) }
+.follow { padding:16px 0; border-top:1px solid var(--line); margin-top:16px }
+.follow summary { color:var(--mint); cursor:pointer; margin-bottom:12px }
+.remoteJob small:empty {display:none}

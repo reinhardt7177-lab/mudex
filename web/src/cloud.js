@@ -60,9 +60,13 @@ async function generate({auth,input}) {
   }
   const res = await response.json();
   const text = res.output?.flatMap(o=>o.content || []).find(c=>c.type==="output_text")?.text;
-  const result = JSON.parse(text);
-  if (typeof result.summary!=="string" || !goodFiles(result.files) || text.length>180000) throw Error("결과 파일 형식을 확인할 수 없습니다. 요청을 나눠 주세요.");
-  return {state:"done",summary:result.summary,files:result.files,cost:res.mudex?.cost_usd};
+  const cost=res.mudex?.cost_usd;
+  const invalid={state:"error",summary:"결과 파일 형식을 확인할 수 없습니다. 요청을 나눠 주세요.",cost};
+  if(typeof text!=="string" || text.length>180000)return invalid;
+  let result;
+  try {result=JSON.parse(text);} catch {return invalid;}
+  if(typeof result?.summary!=="string" || !goodFiles(result.files))return invalid;
+  return {state:"done",summary:result.summary,files:result.files,cost};
 }
 
 // One SQLite-backed object per submission. Never replay a billable request after interruption.

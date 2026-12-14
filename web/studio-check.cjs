@@ -24,10 +24,14 @@ async function main() {
     await page.route("**/status", r => r.fulfill({json:{image_models:["image-test","image-two"],models:["gpt-4.1","gpt-4.1-mini","gpt-5","gpt-5-mini","gpt-5-nano","gpt-6.1-terra"],budget_usd:5,remaining_usd:5}}));
     await page.route("**/v1/responses", r => {
       calls.push(r.request().postDataJSON());
-      if (calls.length === 3) return r.fulfill({json:{output:[
-        {type:"function_call",call_id:"change1",name:"edit_file",arguments:JSON.stringify({path:"index.html",old_text:"Hello",new_text:"Welcome"})},
+      if (calls.length === 3) return r.fulfill({json:{mudex:{cost_usd:0.02},output:[
+        {type:"function_call",call_id:"change1",name:"edit_file",arguments:JSON.stringify({path:"index.html",old_text:"Hello",new_text:"Welcome<script>throw Error(\"sample failure\")</script>"})},
       ]}});
-      return r.fulfill({json:{output:[{type:"message",content:[{type:"output_text",text:"완료"}]}]}});
+      if (calls.at(-1).text?.format?.name==="mudex_repair") {
+        const edits=[{path:"index.html",find:'<script>throw Error("sample failure")</script>',replace:""}];
+        return r.fulfill({json:{mudex:{cost_usd:0.03},output:[{type:"message",content:[{type:"output_text",text:JSON.stringify({edits})}]}]}});
+      }
+      return r.fulfill({json:{mudex:{cost_usd:0.01},output:[{type:"message",content:[{type:"output_text",text:"완료"}]}]}});
     });
     await page.addInitScript(() => {
       if (window !== top) return;
@@ -53,7 +57,14 @@ async function main() {
         cloudCalls.push(r.request().postDataJSON());
         return r.fulfill({json:{state:"queued"},status:202});
       }
-      return r.fulfill({json:{state:"done",summary:"원격 작업 완료",files:[{path:"index.js",content:"world"}]}});
+      if(cloudCalls.length===3){
+        const html=cloudCalls.at(-1).files.find(f=>f.path==="index.html");
+        return r.fulfill({json:{state:"done",cost:0.02,summary:"선택 적용",files:[
+          {...html,content:html.content.replace("Hello","Cloud")},
+          {path:"game.js",content:"// not selected"}
+        ]}});
+      }
+      return r.fulfill({json:{state:"done",cost:0.04,summary:"원격 작업 완료",files:[{path:"index.js",content:"world"+cloudCalls.length}]}});
     });
     await page.click("#quickGit");
     await page.fill("#repository","org/repo");
@@ -75,6 +86,14 @@ async function main() {
     await page.click("#openCloud");
     await page.click(".remoteJob");
     await page.getByText("원격 작업 완료",{exact:true}).waitFor();
+    await page.click("#continueTask",{timeout:3000});
+    await page.fill("#followText","한 번 더 수정");
+    await page.click("#sendFollow");
+    await page.waitForFunction(()=>document.querySelectorAll(".remoteJob").length===2);
+    assert.equal(cloudCalls[1].files[0].content,"world1");
+    await page.locator(".remoteJob").first().click();
+    await page.waitForSelector("#continueTask");
+    assert((await page.locator(".cloudBody").textContent()).includes("$0.0800"));
     await page.click("#closeCloud");
     await page.waitForSelector("#model");
     await page.selectOption("#imageModel","image-two");
@@ -160,10 +179,39 @@ async function main() {
     assert.equal(report.text_chars,5);
     await page.fill("#input","인사 바꿔줘");
     await page.click("#send");
-    await page.getByText("완료",{exact:true}).first().waitFor();
+    await page.waitForFunction(()=>document.querySelectorAll(".audit").length>=2,null,{timeout:25000}).catch(async e=>{console.log(await page.locator("#feed").innerText());throw e;});
+
+    assert.equal(await page.locator(".audit b").last().textContent(),"자동 수정 후 재검사 통과");
+    await page.waitForSelector("#send:not(.stop)");
     await page.click('[data-tab="changes"]');
-    await page.click(".change summary");
-    assert.deepEqual(await page.locator(".change pre").allTextContents(),["Hello","Welcome"]);
+    await page.locator(".change summary").first().click();
+    assert.equal(await page.locator(".change .del").count()>=1,true);
+    assert.equal(calls.filter(c=>c.text?.format?.name==="mudex_repair").length,1);
+    assert((await page.locator("#foot").textContent()).includes("$0.0600"));
+    assert(errors.includes("sample failure"));
+    await shot("mudex-versions");
+    page.on("dialog",d=>d.accept());
+    await page.locator("[data-restore]").first().click();
+    await page.waitForFunction(()=>document.querySelectorAll("[data-restore]").length>=3);
+    await page.locator(".change summary").nth(2).click();
+    await page.locator("[data-restore]").nth(2).click();
+    await page.waitForFunction(()=>document.querySelectorAll("[data-restore]").length>=4);
+    await page.click('[data-tab="preview"]');
+    await page.frameLocator(".pvframe").getByText("Hello",{exact:true}).waitFor();
+    await page.click("#cloudNew");
+    await page.selectOption("#source","local");
+    await page.fill("#taskPrompt","제목 변경");
+    await page.locator("#pickFiles label").filter({hasText:"index.html"}).locator("input").check();
+    await page.click("#submitTask");
+    await page.waitForFunction(()=>document.querySelectorAll(".remoteJob").length===3);
+    await page.locator(".remoteJob").first().click();
+    await page.locator('[aria-label="game.js 선택"]').uncheck();
+    await page.click("#applyFiles");
+    await page.frameLocator(".pvframe").getByText("Cloud",{exact:true}).waitFor();
+    await page.frameLocator(".pvframe").locator("canvas").waitFor();
+    const [popup]=await Promise.all([page.context().waitForEvent("page"),page.click(".pvbar a")]);
+    await popup.frameLocator("iframe").locator("canvas").waitFor({timeout:6000});
+    await popup.close();
     await page.reload();
     await page.waitForSelector("#model");
     if (process.argv[4]) {
@@ -187,7 +235,7 @@ async function main() {
     await visitor.waitForSelector("#entry");
     await visitor.screenshot({path:path.join(require("os").tmpdir(),"mudex-entry.png")});
     await visitor.close();
-    assert.deepEqual(errors,[]);
+    assert.deepEqual(errors.filter(e=>e!=="sample failure"),[]);
     console.log("studio checks passed");
   } finally { await browser.close(); }
 }

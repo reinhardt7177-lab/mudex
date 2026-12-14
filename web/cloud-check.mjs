@@ -15,6 +15,7 @@ let ran=0, sentEffort;
 global.fetch = async(url,opts)=>{
   if(url.endsWith('/status')) return Response.json({models:['gpt-5-mini','gpt-6.1-terra']});
   ran++;
+  if(ran===2)return Response.json({output:[],mudex:{cost_usd:0.025}});
   sentEffort=JSON.parse(opts.body).reasoning.effort;
   assert.match(opts.body,/abc.js/);
   return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({summary:'ok',files:[{path:'abc.js',content:'test'}]})}]}]});
@@ -37,4 +38,10 @@ assert(!JSON.stringify(final).includes('before'));
 assert.equal(ran,1);
 await run('DELETE');
 assert.equal((await run()).status,404);
+assert.equal((await run('POST',data)).status,202);
+await job.alarm();
+const failed=await (await run()).json();
+assert.equal(failed.state,'error');
+assert.equal(failed.cost,0.025);
+await run('DELETE');
 console.log('Cloud job auth, isolation, output, cleanup passed');

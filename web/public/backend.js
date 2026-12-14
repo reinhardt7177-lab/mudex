@@ -1,3 +1,5 @@
+import { trackedWorkspace, versions, restore, totalCost, applyChanges } from "./versions.js";
+import { verifyChanges } from "./repair.js";
 // 웹판 백엔드: PC판 로컬 서버(app/server.mjs)가 하던 일을 브라우저 안에서 한다.
 // 화면(app.js)은 그대로 /api/… 를 부르고, 여기서 그 요청을 받아 처리한다(fetch·EventSource를 가로챈다).
 // 프로젝트 파일은 OPFS, 설정·토큰은 localStorage.
@@ -5,7 +7,7 @@ import { Workspace, listProjects, kindOf, loadLocals, pickLocalFolder, grantLoca
 await loadLocals();
 import { McpClient } from "./mcp-client.js";
 import { Connectors, SAFE_TOOLS } from "./connectors.js";
-import { runAgent, relayStatus, DEFAULT_RELAY, DEFAULT_MODEL, DEFAULT_EFFORT } from "./agent.js";
+import { runAgent, relayPost, relayStatus, DEFAULT_RELAY, DEFAULT_MODEL, DEFAULT_EFFORT } from "./agent.js";
 
 const SKEY = "mudex.settings";
 const settings = JSON.parse(localStorage.getItem(SKEY) ?? "{}");
@@ -123,7 +125,7 @@ async function listFiles(id) {
 
 // ---------- 에이전트 실행 ----------
 const running = new Map();
-async function startRun(id, text, imageModel, images) {
+async function startRun(id, text, imageModel, images, autoFix) {
   const w = ws(id);
   const messages = await readJson(w, ".mudex/messages.json", []);
   const ac = new AbortController();
@@ -145,7 +147,7 @@ async function startRun(id, text, imageModel, images) {
   const save = (h) => w.write(".mudex/messages.json", JSON.stringify(trim(h))).catch(() => {});
   let verify = null; // 내보내기·측정 결과(오른쪽 측정값에 보여 준다)
   const ctx = {
-    ws: w, job: id, room: roomFor(id), imageModel, connectors, signal: ac.signal, approval: settings.approval ?? "ask", session: {},
+    ws: roomFor(id)==="code"?trackedWorkspace(w):w, job: id, room: roomFor(id), imageModel, connectors, signal: ac.signal, approval: settings.approval ?? "ask", session: {},
     emit: (ev) => { if (ev.type === "tool_result" && ev.ok && ["export_final", "measure"].includes(ev.name)) verify = ev.result; return emit(id, ev); }, save,
     ask: (kind, payload) => new Promise((resolve, reject) => {
       const askId = crypto.randomUUID();
@@ -157,6 +159,15 @@ async function startRun(id, text, imageModel, images) {
   const t0 = Date.now();
   try {
     const res = await runAgent({ code: settings.code, relay: relay(), model: DEFAULT_MODEL, effort: DEFAULT_EFFORT, instruction: images.length ? [{type:"input_text",text}, ...images.map(i=>({type:"input_image", image_url:i.url,detail:"high"}))] : text, messages, ctx });
+    if(ctx.ws.touched?.size) {
+      try {
+        const fixed=await verifyChanges(ctx,body=>relayPost(relay(),"/v1/responses",settings.code,body,ac.signal),autoFix);
+        if(fixed)res.messages.push({role:"user",content:"[무덱스 자동 수정] 다음 파일이 변경되었습니다. 작업 전에 다시 읽으세요. "+fixed.join(", ")});
+      } catch(e) {
+        if(ac.signal.aborted) throw Error("멈췄습니다.");
+        await emit(id,{type:"verification",text:"자동 확인을 마치지 못했습니다.",issues:[e.message]});
+      }
+    }
     await save(res.messages);
     await emit(id, { type: "done", verify, cost_usd: res.totalCost, seconds: Math.round((Date.now() - t0) / 1000) });
   } catch (e) {
@@ -259,7 +270,8 @@ const routes = [
     const events = evCache.get(id);
     const files = await listFiles(id);
     const out = files.filter((f) => f.file.startsWith("out/") && f.kind === "video").at(-1)?.file ?? null;
-    return J({ id, dir: locals.has(id) ? "내 PC 폴더" : "브라우저 저장소", local: locals.has(id), running: running.has(id), files, events, output: out });
+    const {pastCost=0}=await readJson(ws(id),".mudex/meta.json",{});
+    return J({ id, pastCost, dir: locals.has(id) ? "내 PC 폴더" : "브라우저 저장소", local: locals.has(id), running: running.has(id), files, events, output: out });
   }],
   ["PUT", /^\/api\/jobs\/([^/]+)\/upload$/, async (u, init, [, id]) => {
     const w=ws(id), original=(u.searchParams.get("name") ?? "file").split(/[\\/]/).pop();
@@ -283,6 +295,9 @@ const routes = [
   // 대화 지우기: 대화 기록과 무덱스의 기억만 지우고 파일은 남긴다
   ["POST", /^\/api\/jobs\/([^/]+)\/clear$/, async (u, init, [, id]) => {
     if (running.has(id)) return J({ error: "작업 중에는 지울 수 없습니다. 먼저 ■ 단추로 멈춰 주세요." }, 409);
+    const meta=await readJson(ws(id),".mudex/meta.json",{});
+    const archived=totalCost(evCache.get(id)??await readEvents(id));
+    await touchJob(id,{pastCost:(meta.pastCost??0)+archived});
     clearTimeout(flushT.get(id)); flushT.delete(id); evCache.set(id, []);
     for (const f of [".mudex/events.jsonl", ".mudex/messages.json"]) await ws(id).remove(f).catch(() => {});
     return J({ ok: true });
@@ -294,11 +309,11 @@ const routes = [
     await ws(id).remove(p); await touchJob(id); publish("*", { type: "jobs_changed" }); return J({ ok: true });
   }],
   ["POST", /^\/api\/jobs\/([^/]+)\/run$/, async (u, init, [, id]) => {
-    const { text, imageModel, images=[] } = await body(init);
+    const { text, imageModel, images=[], autoFix=false } = await body(init);
     if (!text?.trim()) return J({ error: "지시가 비었습니다." }, 400);
     if (running.has(id)) return J({ error: "이 프로젝트는 이미 진행 중입니다." }, 409);
     if (!settings.code) return J({ error: "연수 코드로 먼저 들어와 주세요." }, 400);
-    startRun(id, text.trim(), imageModel, images); return J({ ok: true });
+    startRun(id, text.trim(), imageModel, images, autoFix); return J({ ok: true });
   }],
   ["POST", /^\/api\/jobs\/([^/]+)\/answer$/, async (u, init, [, id]) => {
     const { ask_id, value } = await body(init);
@@ -361,4 +376,19 @@ export function roomFor(id) {
 }
 export function assignRoom(id, room) {
   localStorage.setItem("mudex.room." + id, room);
+}
+
+export const projectHistory=id=>versions(ws(id));
+export async function reviseProject(id,revision){
+  if(running.has(id))throw Error("작업이 끝난 뒤 다시 시도하세요.");
+  if(!(await listProjects()).includes(id))throw Error("프로젝트를 찾지 못했습니다.");
+  const w=ws(id);
+  if(revision.changes)await applyChanges(w,revision.changes,"클라우드 적용");
+  else await restore(w,revision.id,revision.path);
+  const history=await readJson(w,".mudex/messages.json",[]);
+  if(history.length){
+    history.push({role:"user",content:"[무덱스] 파일이 복원되거나 외부에서 수정됐습니다. 현재 파일을 다시 읽으세요."});
+    await w.write(".mudex/messages.json",JSON.stringify(history));
+  }
+  await touchJob(id);
 }
