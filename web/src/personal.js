@@ -1,3 +1,4 @@
+import {validReferences} from "../public/references.js";
 import {goodFiles} from "./cloud.js";
 import {DEFAULT_MODEL} from "../public/models.js";
 import {draftTarget,inheritPull} from "../public/pull-target.js";
@@ -68,7 +69,7 @@ export class PersonalTasks {
       const input=a.input;
       if(!input||input.model!==DEFAULT_MODEL||!headers.has("X-Model-Ready")||
         typeof input.prompt!=="string"||!input.prompt.trim()||!goodFiles(input.files)||
-        size(input)>128000)return fail(400,"요청과 파일 크기, 모델 사용 권한을 확인하세요.");
+        !validReferences(input))return fail(400,"요청과 파일 크기, 모델 사용 권한을 확인하세요.");
       const rows=Array.from(this.sql.exec("SELECT count(*) AS n FROM work"));
       if(rows[0].n>=80)return fail(409,"보관함의 작업 80개 중 불필요한 작업을 먼저 삭제하세요.");
       const previous=typeof a.parent==="string"?this.item(a.parent):null;
@@ -97,7 +98,7 @@ export class PersonalTasks {
         this.sql.exec("INSERT INTO work VALUES (?,?,?,?)",id,expires,JSON.stringify(card),JSON.stringify(source));
       });
       await this.schedule();
-      const res=await run("POST",{model:DEFAULT_MODEL,review:card.review,repair:!!repair,prompt:input.prompt,files:input.files},expires);
+      const res=await run("POST",{model:DEFAULT_MODEL,review:card.review,repair:!!repair,prompt:input.prompt,files:input.files,images:input.images,urls:input.urls},expires);
       if(!res.ok){
         this.sql.exec("DELETE FROM work WHERE id=?",id);
         return fail(res.status,"작업이 접수되지 않았습니다. 기록을 확인하세요.");

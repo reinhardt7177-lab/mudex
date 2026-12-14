@@ -119,6 +119,9 @@ export function github(token="", request=fetch) {
         .map(f=>({path:f.filename,content:f.patch}));
       return {files,omitted:Math.max(0,pr.changed_files-files.length)};
     },
+    async assertHead(meta){
+      if((await head(meta.repo,meta.branch)).sha!==meta.sha)throw Error("저장소가 변경됐습니다. GitHub에서 저장소를 다시 열고 지침을 확인하세요.");
+    },
     async tree(name,ref){
       const repo=repoName(name);
       const branch=ref.trim() || (await api(repo)).default_branch;

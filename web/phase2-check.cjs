@@ -107,7 +107,7 @@ async function main() {
     assert(!(await page.locator("#feed").innerText()).includes("second-done"));
     const result=JSON.parse(calls.at(-1).input.find(i=>i.type==="function_call_output").output);
     assert(result.ok&&result.screens.every(s=>s.steps[1].passed));
-    let review;
+    let review,moved=false;
     const sha="0123456789abc";
     await page.route("https://api.github.com/**",r=>{
       const u=new URL(r.request().url()),path=u.pathname;
@@ -115,9 +115,10 @@ async function main() {
       const json=path.endsWith("/pulls")?[pr]:path.endsWith("/pulls/8")?pr:
         path.endsWith("/files")?[{filename:"index.html",patch:"-old\n+new"},{filename:".env",patch:"private"}]:
         path.endsWith("/actions/runs")?{workflow_runs:[{head_sha:sha,name:"Quiz test",status:"completed",conclusion:"success",id:7,event:"push"}]}:
-        path.includes("/git/trees/")?{tree:[{path:".agents/skills/quiz/SKILL.md",mode:"100644",size:50,type:"blob",sha:"doc"}]}:
+        path.includes("/git/trees/")?{tree:[{path:".agents/skills/quiz/SKILL.md",mode:"100644",size:50,type:"blob",sha:"doc"},
+          ...["src/Quiz.ts","src/Quiz.test.ts","src/AGENTS.md","other/Page.ts"].map(path=>({path,mode:"100644",size:50,type:"blob",sha:path}))]}:
         path.includes("/git/blobs/")?{content:Buffer.from("QUIZ_GUIDE").toString("base64")}:
-        path.includes("/commits/")?{sha,commit:{tree:{sha:"tree"}}}:{default_branch:"main"};
+        path.includes("/commits/")?{sha:moved?"bad":sha,commit:{tree:{sha:"tree"}}}:{default_branch:"main"};
       return r.fulfill({json});
     });
     await page.route("**/cloud/*",r=>{
@@ -125,15 +126,67 @@ async function main() {
       return r.fulfill({json:{state:"done",summary:"Review ready",files:[],cost:0.012}});
     });
     page.on("dialog",d=>d.accept());
-    await page.click("#openGit");
+    await page.click("#cloudNew");
+    await page.selectOption("#source","local");
+    await page.fill("#taskPrompt","Local check");
+    await page.locator("#pickFiles label").filter({hasText:"index.html"}).locator("input").check();
+    const localGuide=page.locator('[data-guide="AGENTS.md"]');
+    await localGuide.click();await page.click("#attachGuide");
+    await localGuide.filter({hasText:"적용됨"}).waitFor();
+    await page.evaluate(async()=>{
+      const {Workspace}=await import("/opfs.js");
+      await new Workspace(document.querySelector(".job.on").dataset.id).write("AGENTS.md","CHANGED");
+    });
+    await page.click("#submitTask");
+    await page.getByText(/파일 또는 지침이 바뀌어/).waitFor();
+    assert.equal(review,undefined);
+    await page.click('[data-page="github"]');
     await page.fill("#repository","org/repo");
     await page.click("#connectGit");
     await page.getByText("자동 검사 · 통과",{exact:true}).waitFor();
     await page.click("#chooseSource");
-    await page.click("[data-guide]");
-    await page.click("#attachGuide");
-    assert((await page.inputValue("#taskPrompt")).includes("QUIZ_GUIDE"));
-    await page.click("#editRepo");
+    await page.fill("#taskPrompt","퀴즈 오류 수정 https://example.org/quiz");
+    await page.click("#usePromptLinks");
+    await page.locator('.refItems button').click();
+    await page.fill("#taskPrompt","퀴즈 오류 수정");
+    assert.match(await page.innerText("#pickFiles"),/관련 테스트/);
+    assert.match(await page.innerText("#gitGuides"),/관련 폴더 지침/);
+    const pick=page.locator("#pickFiles label").filter({hasText:"Quiz.ts"}).locator("input");
+    const skill=page.locator('[data-guide=".agents/skills/quiz/SKILL.md"]');
+    await skill.click();await page.click("#attachGuide");
+    await skill.filter({hasText:"적용됨"}).waitFor();
+    await pick.check();
+    assert.match(await page.innerText("#cloudError"),/해제/);
+    await skill.click();await page.click("#attachGuide");
+    await skill.filter({hasText:"적용됨"}).waitFor();
+    await page.evaluate(async()=>{
+      const c=document.createElement("canvas");
+      const png=await new Promise(resolve=>c.toBlob(resolve));
+      const clip=new DataTransfer();
+      clip.items.add(new File([png],"reference.png",{type:"image/png"}));
+      document.querySelector("#taskPrompt").dispatchEvent(new ClipboardEvent("paste",{clipboardData:clip,bubbles:true,cancelable:true}));
+    });
+    await page.waitForSelector("#taskRefs img");
+    await page.click("#addLink");
+    await page.fill('#taskRefs input[type="url"]',"https://example.org/docs");
+    await page.click("#keepLink");
+    await page.setViewportSize({width:390,height:844});
+    assert(await page.locator(".cloudPanel[open] .cloudBody").evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await shot("mudex-scope-mobile");
+    await page.setViewportSize({width:1440,height:900});
+    await shot("mudex-scope");
+    moved=true;
+    await page.click("#submitTask");
+    await page.getByText(/저장소가 변경됐습니다/).waitFor();
+    assert.equal(review,undefined);
+    moved=false;
+    await page.click("#submitTask");
+    await page.waitForSelector(".remoteJob");
+    assert.deepEqual(review.files.map(f=>f.path),["src/Quiz.ts"]);
+    assert(review.prompt.includes("QUIZ_GUIDE"));
+    assert.equal(review.urls[0],"https://example.org/docs");
+    assert(review.images[0].startsWith("data:image/jpeg;"));
+    await page.click('[data-page="github"]');
     await page.click("#reviews");
     await page.click("#readPatch");
     await page.check("[data-review]");
@@ -141,7 +194,7 @@ async function main() {
     await page.locator(".commitChecks").last().getByText("자동 검사 · 통과").waitFor();
     await shot("mudex-review-pr");
     await page.click("#requestReview");
-    await page.click(".remoteJob");
+    await page.locator(".remoteJob").first().click();
     await page.getByText("Review ready",{exact:true}).waitFor();
     assert(review.review && review.files.length===1 && review.files[0].content.includes("+new"));
     assert.equal(await page.locator("#saveFiles,#createPull,#applyFiles").count(),0);

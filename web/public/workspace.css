@@ -83,6 +83,24 @@ button,select { cursor:pointer }
 .fileOptions label { padding:7px 6px; cursor:pointer }
 .fileOptions small { margin-left:auto; white-space:nowrap }
 .fileOptions input { accent-color:var(--mint) }
+#pickFiles .fileOptions label {gap:10px;padding:8px 3px}
+#pickFiles .fileOptions span {overflow-wrap:anywhere;min-width:0}
+#pickFiles em {font:500 12px var(--font);color:var(--mint);margin-left:4px}
+#gitGuides:empty {display:none}
+#gitGuides button[data-guide] {justify-content:flex-start;text-align:left}
+#taskRefs {margin:-6px 0 18px}
+#taskRefs [hidden] {display:none}
+#usePromptLinks {font-size:12px;color:var(--mint);padding:5px 0;background:none;border:0}
+.refItems,.refTools,.refEntry {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.refItems button {margin-bottom:6px;max-width:100%;overflow-wrap:anywhere;padding:4px 8px}
+.refItems img {width:54px;height:42px;object-fit:contain;border-radius:5px}
+.refTools button {padding:7px 10px}
+.refTools small {margin-left:auto}
+.refEntry {margin-top:8px}
+#taskRefs .refEntry input {min-width:0;flex:1;margin:0}
+#taskRefs small {font-size:12px}
+.refNote {display:block;margin-top:6px}
+#sendScope {margin-top:16px;padding-top:12px;border-top:1px solid var(--line);font-size:13px;color:var(--sub)}
 .cloudPanel .fileHead input { max-width:60%; padding:6px 10px }
 .cloudPanel .remoteJob,.run { padding:15px 5px; background:none; width:100%; justify-content:space-between; text-align:left; border:0; border-bottom:1px solid var(--line); border-radius:0; font-size:14px }
 .remoteJob small { display:block; margin-top:4px }

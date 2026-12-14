@@ -103,12 +103,19 @@ async function main() {
     await page.click("#closeSpace");
     await page.click("#cloudNew");
     await page.fill("#taskPrompt","Personal quiz edit");
+    await page.setInputFiles("#taskRefs input[type=file]",{name:"mock.png",mimeType:"image/png",buffer:await page.locator("#taskPrompt").screenshot()});
+    await page.waitForSelector("#taskRefs img");
+    await page.click("#addLink");
+    await page.fill('#taskRefs input[type="url"]',"https://example.org/quiz");
+    await page.click("#keepLink");
     for(const box of await page.locator("#pickFiles input[type=checkbox]").all())await box.check();
     await page.click("#submitTask");
     await page.waitForSelector("[data-task]");
     assert(!(await page.evaluate(()=>JSON.stringify(localStorage))).includes("Personal quiz edit"));
     await [...jobs.values()][0].alarm();
     await page.click("#closeCloud");
+    assert(calls[0].input[0].content[1].image_url.startsWith("data:image/jpeg;"));
+    assert.equal(calls[0].tools[0].type,"web_search");
     const second=await browser.newPage({viewport:{width:390,height:844}});
     second.setDefaultTimeout(11000);
     await prepare(second);
@@ -146,6 +153,7 @@ async function main() {
     await second.waitForFunction(()=>document.querySelectorAll("[data-task]").length===2);
     await [...jobs.values()][1].alarm();
     assert(calls[1].input.includes("Updated"));
+    assert(!calls[1].tools&&!calls[1].input.includes("data:image"));
     await second.locator("[data-task]").first().click();
     await second.getByText("Synced result",{exact:true}).waitFor();
     await second.screenshot({path:path.join(require("os").tmpdir(),"mudex-personal.png")});

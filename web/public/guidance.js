@@ -30,7 +30,11 @@ export function guidePicker(root,files,load,choose){
         const pre=document.createElement("pre"),attach=document.createElement("button");
         pre.textContent=text;
         attach.type="button";attach.className="btn pri";attach.id="attachGuide";attach.textContent="이 요청에 적용";
-        attach.onclick=()=>{choose(f.path,"선택한 프로젝트 지침 · "+f.path+"\n"+text);attach.disabled=true;attach.textContent="적용됨";};
+        attach.onclick=async()=>{
+          attach.disabled=true;
+          try{await choose(f.path,"선택한 프로젝트 지침 · "+f.path+"\n"+text);attach.textContent="적용됨";}
+          catch(e){if(request===seq)preview.textContent=e.message;}
+        };
         preview.replaceChildren(pre,attach);
       }catch(e){if(request===seq)preview.textContent=e.message;}
     };

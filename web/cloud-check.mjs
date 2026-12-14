@@ -65,3 +65,32 @@ assert(!validRepairOutput(project,[{path:"package.json",content:"{}"}]));
 assert(!validRepairOutput(project,[{path:"other.js",content:"added"}]));
 assert(validRepairOutput(project,[{path:"abc.js",content:"fixed"}]));
 console.log("Repair stages, protected tests, scope and unchanged output checks passed");
+
+const image="data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2Q==";
+const refs={...data,images:[image],urls:["https://example.org/docs"]};
+for(const urls of [["file:///read"],["https://user@host.com/"],["http://localhost/"],["https://example.org/?token=abc"]]){
+  assert.equal((await run("POST",{...data,urls})).status,400);
+}
+assert.equal((await run("POST",{...refs,images:Array(7).fill(image)})).status,400);
+assert.equal((await run("POST",{...refs,images:["https://example.org/pic.png"]})).status,400);
+assert.equal((await run("POST",{...refs,review:true})).status,400);
+assert.equal((await run("POST",refs)).status,202);
+let upstream;
+global.fetch=async(url,opts)=>{
+  if(url.endsWith("/status"))return Response.json({models:[data.model]});
+  upstream=JSON.parse(opts.body);
+  return Response.json({output:[{type:"web_search_call",status:"completed"},{content:[{type:"output_text",text:JSON.stringify({summary:"ok",files:[]})}]}]});
+};
+await job.alarm();
+assert.equal(upstream.input[0].content[1].image_url,image);
+assert.equal(upstream.tools[0].type,"web_search");
+assert.match(upstream.input[0].content[0].text,/example.org/);
+const ready=await (await run()).json();
+assert.equal(ready.searches,1);
+assert(!JSON.stringify(ready).includes(image));
+const {recommend}=await import("./public/explore.js");
+const paths=["src/Quiz.ts","tests/Quiz.test.ts","other/Page.ts","src/AGENTS.md","AGENTS.md","other/AGENTS.md",".agents/skills/quiz/SKILL.md"];
+const rec=recommend("Quiz 오류 수정",paths.map(path=>({path,size:40})),[]);
+for(const path of paths)assert.equal(rec.has(path),!path.startsWith("other/"),path);
+assert(recommend("",paths.map(path=>({path,size:40})),["src/Quiz.ts"]).has("tests/Quiz.test.ts"));
+console.log("Cloud screenshots, URL validation, search, scoped guidance and recommendations passed");

@@ -1,7 +1,9 @@
 import {inheritPull} from "./pull-target.js";
 import {setupVerification} from "./verification.js";
 import {showChecks,showReviews} from "./checks.js";
-import {guidePicker} from "./guidance.js";
+import {guidePath} from "./guidance.js";
+import {explore} from "./explore.js";
+import {referencePicker,initialReferences,sizeOf,validReferences} from "./references.js";
 import { claimRepair,saveSource,readSource,forgetSource,pruneSources } from "./task-sources.js";
 import { mergeFiles,changesOf,diffView } from "./versions.js";
 import { DEFAULT_MODEL, DEFAULT_EFFORT, MODEL_LABEL, terraAvailable } from "./models.js";
@@ -31,13 +33,14 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
   document.body.append(d);
   const body=d.querySelector(".cloudBody");
   let token="",repo="",ref="",connected=null,key="",tasks=[],timer,epoch=0,draft="",owner="",busy=false;
+  let refs=[];
   let personal=false,ready=false;
   // A project name only identifies its source in the tab where it was submitted.
   const origins=new Map(),unsynced=new Map();
   document.addEventListener("mudex-account",()=>{
     epoch++;clearTimeout(timer);
     personal=ready=false;tasks=[];origins.clear();unsynced.clear();
-    token=repo=ref=draft="";connected=null;
+    refs=[];token=repo=ref=draft="";connected=null;
     $("#cloudCount").textContent="";
   });
   const err=msg=>$("#cloudError").textContent=msg;
@@ -97,7 +100,14 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
     try{await init();ready=true;}
     catch(e){tasks=[];$("#cloudCount").textContent="";body.replaceChildren();err(e.message);return;}
     finally{busy=false;}
-    if(opening)draft=context.images.length?$("#input").value.trim():context.message($("#input").value.trim());
+    if(opening){
+      draft=[$("#input").value.trim(),...context.items.filter(i=>!i.image&&i.text.startsWith("적용 스킬")).map(i=>i.text)].filter(Boolean).join("\n\n");
+      refs=[];
+      busy=true;
+      try{refs=await initialReferences(context.items);}
+      catch(e){err(e.message);body.textContent="첨부 자료를 확인하고 다시 열어 주세요.";ready=false;return;}
+      finally{busy=false;}
+    }
     navigate(page);
   }
   for(const b of d.querySelectorAll("[data-page]")) b.onclick=()=>{
@@ -155,7 +165,7 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
       });
     });
   }
-  async function submit(prompt,inputs,source,parent=null,previous="",repair=null){
+  async function submit(prompt,inputs,source,parent=null,previous="",repair=null,attachments=null){
     if(!prompt.trim())throw Error("작업 요청을 입력하세요.");
     if(inputs.length>16)throw Error("파일이 16개를 초과했습니다. 프로젝트로 저장한 뒤 필요한 파일을 선택하세요.");
     const item={id:crypto.randomUUID(),review:!!source.review,title:prompt.split("\n")[0].slice(0,68),meta:source.meta,model:DEFAULT_MODEL,at:Date.now(),state:"queued",
@@ -165,8 +175,8 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
       item.title=("검사 수정 · "+parent.title).slice(0,68);
     }
     if(!personal)inheritPull(item,parent);
-    const data={repair:item.repair,review:item.review,prompt:previous?"이전 작업 요약(참고용)\n"+previous.slice(0,1600)+"\n\n후속 요청\n"+prompt:prompt,model:DEFAULT_MODEL,effort:DEFAULT_EFFORT,files:inputs};
-    if(new Blob([JSON.stringify(data)]).size>128000)throw Error("요청 전체가 128KB를 넘습니다. 파일을 줄여 주세요.");
+    const data={...attachments,repair:item.repair,review:item.review,prompt:previous?"이전 작업 요약(참고용)\n"+previous.slice(0,1600)+"\n\n후속 요청\n"+prompt:prompt,model:DEFAULT_MODEL,effort:DEFAULT_EFFORT,files:inputs};
+    if(!validReferences(data))throw Error("요청 전체가 128KB를 넘습니다. 파일을 줄여 주세요.");
     if(personal){
       const receipt=repair?await space.request("checkRepair",{...repair.target,child:item.id,paths:inputs.map(f=>f.path)}):
         await space.request("taskSubmit",{id:item.id,title:item.title,meta:item.meta,parent:item.parent,input:data});
@@ -181,6 +191,7 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
       try{await request(item.id,"POST",data);}
       catch(e){await forgetSource(item.id);throw e;}
     }
+    if(attachments){refs=[];draft="";}
     if(repair)parent.repairedBy=item.id;
     tasks.unshift(item);store();
     if(repair)return detail(item);
@@ -191,55 +202,59 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
     const local=(job?.files||[]).filter(f=>validPath(f.file)&&f.size<120000).map(f=>({path:f.file,size:f.size}));
     body.innerHTML=`<h2>클라우드에서 작업하기</h2>
       <p>${personal?esc(space.name)+" · 개인 보관함에 선택한 원본과 결과를 저장합니다. 같은 개인 키로 이어서 작업할 수 있습니다. 제출 후 최대 24시간, 연수가 종료되면 그 전에 만료됩니다.":"선택한 파일과 요청을 서버로 보냅니다. 원본과 작업 목록은 이 브라우저에 남습니다. 결과는 완료 후 24시간 보관합니다."}</p>
-      ${context.images.length?'<p>이미지는 일반 대화에서만 전송됩니다. 클라우드에는 선택한 텍스트 파일만 보냅니다.</p>':""}
       <label>작업 요청<textarea id="taskPrompt" rows="4" placeholder="구현할 기능이나 검토할 내용을 적어 주세요."></textarea></label>
+      <div id="taskRefs"></div>
       <div class="sourceRow"><label>소스<select id="source">${connected?`<option value="git">${esc(connected.meta.repo)} · ${esc(connected.meta.branch)}</option>`:""}${job?`<option value="local">${esc(job.id)}</option>`:""}<option value="none">빈 프로젝트</option></select></label>
       <div>모델<span id="remoteModel" class="fixedModel">${terraAvailable(state.st?.relay?.models)?MODEL_LABEL:"Terra 사용 불가"}</span></div></div>
       <div id="pickFiles"></div><div id="gitGuides"></div>
+      <div id="sendScope" role="status"></div>
       <p>비밀번호나 인증 키는 제외하세요. 연수 한도에서 모델 사용료가 차감됩니다.</p>
       <div class="cloudActions"><button id="editRepo">GitHub 연결</button><button id="submitTask" class="solid">클라우드 실행 ↑</button></div>`;
-    $("#taskPrompt").value=draft;
-    $("#taskPrompt").oninput=e=>draft=e.target.value;
-    const source=$("#source");
-    let files=[];
-    const selected=()=>Array.from(body.querySelectorAll("#pickFiles input:checked"),box=>files[+box.value]);
+    const prompt=$("#taskPrompt"),source=$("#source");
+    let explorer;
+    const update=()=>{
+      if(!prompt.isConnected)return;
+      const bytes=(explorer?.size()||0)+sizeOf(draft)+refs.reduce((sum,r)=>sum+(r.image?.length||sizeOf(r.url)),0);
+      $("#sendScope").textContent="예상 전송량 "+pretty(bytes)+" · 요청과 첨부 자료 포함";
+    };
+    if(context.items.some(i=>i.text.startsWith("선택한 프로젝트 지침"))){
+      $("#gitGuides").after(Object.assign(document.createElement("p"),{textContent:"대화에서 고른 프로젝트 지침은 이 작업의 소스를 확인한 뒤 다시 적용하세요."}));
+    }
+    prompt.value=draft;
+    prompt.oninput=()=>{draft=prompt.value;explorer?.paint();update();};
+    referencePicker($("#taskRefs"),prompt,refs,update,err);
     source.onchange=()=>{
-      files=source.value==="git"?connected.files:source.value==="local"?local:[];
       const fromGit=source.value==="git";
-      const guides=fromGit?connected.guides:source.value==="local"?job.files.map(f=>({path:f.file,size:f.size})):[];
-      guidePicker($("#gitGuides"),guides,async f=>(fromGit?await github(token).read(connected.meta,f):await textFile(job.id,f)).content,(_,text)=>{
-        if(!draft.includes(text))draft=draft.trim()+"\n\n"+text;
-        $("#taskPrompt").value=draft;
-      });
-      const panel=$("#pickFiles");
-      panel.innerHTML=source.value==="none"?"":`<div class="fileHead"><input type="search" placeholder="파일 찾기" aria-label="파일 찾기"><small id="selectedSize">0 / 16개</small></div><div class="fileOptions"></div>`;
-      if(!panel.firstChild)return;
-      const picks=new Set();
-      const search=panel.querySelector("input");
-      const list=panel.querySelector(".fileOptions");
-      function paint(){
-        const filter=search.value.toLowerCase();
-        const rows=files.map((f,i)=>[f,i]).filter(([f])=>f.path.toLowerCase().includes(filter)).slice(0,200);
-        list.innerHTML=rows.map(([f,i])=>`<label><input type="checkbox" value="${i}" ${picks.has(i)?"checked":""}>${esc(f.path)} <small>${pretty(f.size)}</small></label>`).join("")||"<p>선택할 텍스트 파일이 없습니다.</p>";
-        for(const i of picks) if(!list.querySelector('input[value="'+i+'"]')) list.insertAdjacentHTML("beforeend",'<input hidden type="checkbox" checked value="'+i+'">');
+      explorer=null;
+      $("#pickFiles").replaceChildren();$("#gitGuides").replaceChildren();
+      if(source.value!=="none"){
+        const client=fromGit?github(token):null;
+        const meta=connected?.meta;
+        explorer=explore($("#pickFiles"),{
+          files:(fromGit?connected.files:local).filter(f=>!guidePath(f.path)),
+          guides:fromGit?connected.guides:job.files.map(f=>({path:f.file,size:f.size})),
+          read:f=>fromGit?client.read(meta,f):textFile(job.id,f),
+          checkHead:fromGit?()=>client.assertHead(meta):null,
+          request:()=>draft,report:err,update,esc
+        });
       }
-      list.onchange=e=>{
-        const i=Number(e.target.value);
-        if(e.target.checked)picks.add(i);else picks.delete(i);
-        $("#selectedSize").textContent=picks.size+" / 16개 · "+pretty(selected().reduce((sum,f)=>sum+f.size,0));
-      };
-      search.oninput=paint;paint();
+      update();
     };
     source.onchange();
     action("#editRepo",()=>navigate("github"));
     action("#submitTask",async()=>{
-      const prompt=draft.trim(),chosen=selected();
-      if(!prompt)throw Error("작업 요청을 적어 주세요.");
-      if(chosen.length>16||chosen.reduce((s,f)=>s+f.size,0)>120000)throw Error("파일은 16개, 합계 120KB까지 선택하세요.");
-      if (!terraAvailable(state.st?.relay?.models)) throw Error("사용 가능한 대화 모델이 없습니다. 강사님께 알려 주세요.");
+      if(refs.loading)throw Error("이미지 준비가 끝나면 다시 실행하세요.");
+      const images=refs.filter(i=>i.image).map(i=>i.image),urls=refs.filter(i=>i.url).map(i=>i.url);
+      const text=draft.trim()||(images.length||urls.length?"첨부한 자료를 살펴봐 주세요.":"");
+      if(!text)throw Error("작업 요청을 적어 주세요.");
+      if(!terraAvailable(state.st?.relay?.models))throw Error("사용 가능한 대화 모델이 없습니다. 강사님께 알려 주세요.");
       const meta=source.value==="git"?connected.meta:null;
-      const inputs=await Promise.all(chosen.map(f=>meta?github(token).read(meta,f):textFile(job.id,f)));
-      await submit(prompt,inputs,{meta,project:source.value==="local"?job.id:null,base:inputs});
+      body.inert=true;
+      try{
+        const {inputs,guide}=explorer?await explorer.collect():{inputs:[],guide:""};
+        await submit([text,guide].filter(Boolean).join("\n\n"),inputs,{meta,project:source.value==="local"?job.id:null,base:inputs},
+          null,"",null,{images:images.length?images:undefined,urls:urls.length?urls:undefined});
+      }finally{body.inert=false;}
     });
   }
   function historyPage(){
@@ -311,6 +326,7 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
     const link=linked||target;
     body.innerHTML=`<h2>${esc(item.title)}</h2><p>v${Number(item.version||1)} · ${statuses[item.state]} · ${esc(item.model)} ${costText(item)}</p>
       <p class="summary">${esc(result.summary||(item.repair?"AI가 수정 중입니다. 이 창에서 완료 후 재검사할 수 있습니다.":"작업 기록에서 진행 상황을 확인하세요."))}</p>
+      ${result.searches!=null?`<p>${result.searches?"웹 검색 "+Number(result.searches)+"회 완료 · 각 URL의 접근 여부는 요약을 확인하세요.":"참고 URL의 웹 검색이 완료되지 않았습니다."}</p>`:""}
       ${item.parent && tasks.some(t=>t.id===item.parent)?'<button id="parentTask">이전 버전 열기</button>':""}
       ${item.state==="done"&&!source&&!item.review?"<p>이 브라우저에 비교 원본이 없습니다. 결과 파일만 저장할 수 있습니다.</p>":""}
       ${changes.length?`<h3>원본 대비 변경 · ${changes.length}개</h3>`:""}

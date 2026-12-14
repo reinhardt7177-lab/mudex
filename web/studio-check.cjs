@@ -123,6 +123,11 @@ async function main() {
     await page.waitForSelector("#context img",{timeout:4000});
     assert.equal(await page.inputValue("#input"),"웹 만들어줘");
     await shot("mudex-paste");
+    await page.click("#cloudNew");
+    await page.waitForSelector("#taskRefs img");
+    assert.match(await page.innerText("#taskRefs"),/example.org/);
+    assert.match(await page.inputValue("#taskPrompt"),/반드시 테스트하기/);
+    await page.click("#closeCloud");
     await page.click("#send");
     await page.waitForSelector(".job.on");
     await page.getByText("완료",{exact:true}).first().waitFor();
