@@ -1,3 +1,4 @@
+import { CHAT_MODELS, DEFAULT_MODEL } from "./models.js";
 const builtins = {
   code: [
     ["웹앱 제작", "사용 흐름을 먼저 정리하고 반응형 웹앱을 만든 뒤 check_page로 실행 결과와 오류를 확인해 주세요."],
@@ -102,17 +103,16 @@ export function setupContext(room, modal) {
 }
 
 export function populateModels(select, state) {
-  const models = state.relay?.models;
-  if (models?.length) {
-    const options = models.flatMap(model => {
-      const levels = /^gpt-4/.test(model) ? [["medium",""]] : [["medium"," · 보통"],["high"," · 깊게"],["low"," · 빠르게"]];
-      return levels.map(([level, label]) => new Option(model + label, model + "|" + level));
-    });
-    select.replaceChildren(...options);
+  const allowed = state.relay?.models;
+  const choices = [...CHAT_MODELS].filter(([id]) => !Array.isArray(allowed) || allowed.includes(id));
+  select.replaceChildren(...choices.map(([id, name]) => new Option(name, id + "|medium")));
+  select.disabled = !choices.length;
+  if (!choices.length) {
+    select.add(new Option("사용 가능한 모델 없음", ""));
+    return;
   }
-  select.value = state.model + "|" + state.effort;
-  if (select.selectedIndex < 0) {
-    select.selectedIndex = 0;
-    if (models?.length) select.dispatchEvent(new Event("change"));
-  }
+  const ids = choices.map(([id]) => id);
+  const model = ids.includes(state.model) ? state.model : ids.includes(DEFAULT_MODEL) ? DEFAULT_MODEL : ids[0];
+  select.value = model + "|medium";
+  if (model !== state.model || state.effort !== "medium") select.dispatchEvent(new Event("change"));
 }

@@ -21,7 +21,7 @@ async function main() {
     await page.context().route("https://mumu-visit-counter.**", r=>r.abort());
     const errors = [], calls = [];
     page.on("pageerror", e => errors.push(e.message));
-    await page.route("**/status", r => r.fulfill({json:{image_models:["image-test","image-two"],models:["gpt-5-mini","gpt-5-nano"],budget_usd:5,remaining_usd:5}}));
+    await page.route("**/status", r => r.fulfill({json:{image_models:["image-test","image-two"],models:["gpt-4.1","gpt-4.1-mini","gpt-5","gpt-5-mini","gpt-5-nano","gpt-6.1-terra"],budget_usd:5,remaining_usd:5}}));
     await page.route("**/v1/responses", r => {
       calls.push(r.request().postDataJSON());
       if (calls.length === 3) return r.fulfill({json:{output:[
@@ -31,11 +31,15 @@ async function main() {
     });
     await page.addInitScript(() => {
       if (window !== top) return;
-      if (!localStorage.getItem("mudex.settings")) localStorage.setItem("mudex.settings",JSON.stringify({code:"test",model:"gpt-5-mini"}));
+      if (!localStorage.getItem("mudex.settings")) localStorage.setItem("mudex.settings",JSON.stringify({code:"test",model:"gpt-5",effort:"high"}));
     });
     await page.goto("http://127.0.0.1:"+server.address().port);
     const shot = name => page.screenshot({path:path.join(require("os").tmpdir(),name+".png")});
     await page.waitForSelector("#model option[value='gpt-5-nano|medium']",{state:"attached"});
+    const names=["GPT-5 Nano · 절약","GPT-5 Mini · 기본","GPT-6.1 Terra · 고급"];
+    await page.waitForSelector("#imageModel option",{state:"attached"});
+    assert.deepEqual(await page.locator("#model option").allTextContents(),names);
+    assert.equal(await page.inputValue("#model"),"gpt-5-mini|medium");
     await shot("mudex-home");
     const cloudCalls = [];
     await page.route("https://api.github.com/**", r => {
@@ -57,11 +61,13 @@ async function main() {
     await page.fill("#githubToken","fake-test-token");
     await page.click("#connectGit");
     await page.click("#chooseSource");
+    assert.deepEqual(await page.locator("#remoteModel option").allTextContents(),names);
     await page.fill("#taskPrompt","클라우드 확인");
     await page.check("#pickFiles input[type=checkbox]");
     await shot("mudex-cloud");
     await page.click("#submitTask");
     await page.waitForSelector(".remoteJob");
+    assert.equal(cloudCalls[0].model,"gpt-5-mini");
     assert.equal(cloudCalls[0].files[0].content,"hello");
     assert(!JSON.stringify(cloudCalls).includes("fake-test-token"));
     await page.reload();
@@ -153,6 +159,10 @@ async function main() {
       assert.match(await page.inputValue("#input"),/0\.125초/);
       await shot("mudex-review");
     }
+    await page.route("**/v1/responses", r=>r.fulfill({status:401,json:{error:{message:"Your API key has expired. Create a new API key to continue."}}}));
+    await page.fill("#input","만료 안내 확인");
+    await page.click("#send");
+    await page.locator(".errcard").filter({hasText:"서버의 API 키가 만료"}).first().waitFor();
     const visitor=await browser.newPage({viewport:{width:1366,height:830}});
     await visitor.goto(page.url());
     await visitor.waitForSelector("#entry");

@@ -1130,6 +1130,7 @@ async function sendOnce(fromKey) {
   const t = $("#input").value.trim();
   if (!t) return;
   if (!S.st?.code_set) return showEntry();
+  if ($("#model").disabled) return toast("사용 가능한 대화 모델이 없습니다. 강사님께 알려 주세요.");
   const videoModel = room === "video" && $("#videoModel").value;
   const message = context.message(t) + (videoModel ? "\n\n영상 생성 요청인 경우에만 힉스필드에서 " + videoModel + " 모델을 조회하세요. 사용 불가 시 대체 모델을 쓰기 전에 물어보세요." : "");
   const attached = context.items;

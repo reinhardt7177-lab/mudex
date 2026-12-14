@@ -153,6 +153,7 @@ export function setupCloud({state,esc,context,saveProject,icon}) {
       const prompt=draft.trim(),chosen=selected();
       if(!prompt)throw Error("작업 요청을 적어 주세요.");
       if(chosen.length>16||chosen.reduce((s,f)=>s+f.size,0)>120000)throw Error("파일은 16개, 합계 120KB까지 선택하세요.");
+      if (!$("#remoteModel").value) throw Error("사용 가능한 대화 모델이 없습니다. 강사님께 알려 주세요.");
       const [model,effort]=$("#remoteModel").value.split("|");
       const meta=source.value==="git"?connected.meta:null;
       const inputs=await Promise.all(chosen.map(f=>meta?github(token).read(meta,f):textFile(job.id,f)));

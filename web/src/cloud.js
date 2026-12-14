@@ -1,3 +1,4 @@
+import { CHAT_MODELS, keyError } from "../public/models.js";
 import { validPath } from "../public/paths.js";
 export { validPath };
 const relay = "https://nqspbiprvsbjluqpjvpo.supabase.co/functions/v1/mudex-relay";
@@ -21,6 +22,7 @@ export async function cloudRequest(req,env) {
       if (new TextEncoder().encode(raw).length > 128000) return fail("요청은 128KB 이내여야 합니다.",413);
       const body = JSON.parse(raw);
       if (!goodFiles(body.files) || typeof body.prompt !== "string" || !body.prompt.trim()) return fail("파일 또는 요청 내용을 확인하세요.",400);
+      if (!CHAT_MODELS.has(body.model)) return fail("대화 모델을 다시 선택하세요.",400);
       const status = await fetch(relay+"/status",{headers:{Authorization:auth}});
       if (!status.ok) return fail("연수 코드와 사용 한도를 확인하세요.",status.status);
       const { models } = await status.json();
@@ -51,7 +53,11 @@ async function generate({auth,input}) {
       text:{format:{type:"json_schema",name:"mudex_result",strict:true,schema}}
     })
   });
-  if (!response.ok) throw Error("AI 요청에 실패했습니다. 모델과 연수 한도를 확인하세요. ("+response.status+")");
+  if (!response.ok) {
+    const message = keyError((await response.json().catch(()=>null))?.error);
+    if (message) return {state:"error",summary:message};
+    throw Error("AI 요청에 실패했습니다. 모델과 연수 한도를 확인하세요. ("+response.status+")");
+  }
   const res = await response.json();
   const text = res.output?.flatMap(o=>o.content || []).find(c=>c.type==="output_text")?.text;
   const result = JSON.parse(text);
