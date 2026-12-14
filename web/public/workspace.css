@@ -1,0 +1,116 @@
+/* Shared workspace and entry */
+body[data-studio] { --frame:#141416; --bg:#1c1c1f; --card2:#242427; --line:#303034; --line2:#404045; --muted:#aaaab3; --r-ctl:9px; --mint:#b2b4ff; --mint-d:#303047 }
+html[data-theme=a] body { --frame:#f7f7f9; --bg:#fff; --card2:#fafafa; --line:#eaeaec; --line2:#dddde2; --muted:#686873 }
+button,select { cursor:pointer }
+.brand { display:flex; align-items:center; padding:6px 8px 12px }
+.brand b { font-size:17px; letter-spacing:-.05em }
+.brand button { background:transparent; color:var(--muted); margin-left:auto; padding:6px }
+.side { gap:6px; padding:16px 12px; overflow-y:auto }
+#rooms { margin-bottom:10px; border-radius:13px }
+.side .cxbtn,.side .newbtn { font-size:13px; height:36px; flex-shrink:0; display:flex; align-items:center; justify-content:flex-start; gap:9px; border:0; padding-inline:10px; border-radius:9px }
+.side .cxbtn:hover,.brand button:hover,.side .newbtn:hover { background:var(--active); color:var(--text) }
+.newbtn kbd,#cloudCount { margin-left:auto }
+#jobSearch { margin:12px 0 5px; flex-shrink:0; border-radius:10px; background:transparent; border-color:var(--line) }
+.jobs { min-height:90px }
+.main,.home .main,.right { margin:0; border-radius:0 }
+.main,.home .main { border:0 }
+.right { border-width:0 0 0 1px }
+.home .main { padding:clamp(20px,8vh,90px) 0 24px; justify-content:safe center }
+.home .feed { flex-shrink:0 }
+.start { margin-bottom:28px }
+.start h1 { font-weight:580; margin:0; font-size:clamp(26px,3vw,35px) }
+.studioMark { margin-bottom:18px; color:var(--mint) }
+.studioMark svg { width:34px; height:34px; stroke-width:1.45 }
+.home .dock { max-width:830px; margin:0 auto 7vh; grid-template-columns:minmax(0,1fr); flex-shrink:0; gap:0 }
+.dock { grid-template-columns:minmax(0,1fr) }
+.composer { background:var(--card2); border:1px solid var(--line2); border-radius:22px; box-shadow:0 6px 22px #0000000a; padding:16px 14px 12px }
+.composer textarea { padding:4px 6px; line-height:1.65 }
+.composer .chip { display:inline-flex; gap:5px; border-radius:8px; align-items:center; padding:0 7px }
+.composer .chip select { max-width:160px }
+.composer .send { border-radius:50%; width:34px; height:34px }
+.engines:has(label:not([hidden])) { margin:0 6px 9px; padding-bottom:8px; border-color:var(--line) }
+#shortcuts,.promptList,.home #cloudNew { display:none }
+.home #shortcuts,.home .promptList { display:flex; gap:8px; flex-wrap:wrap; align-items:center }
+.home #shortcuts { padding:10px 4px 0; gap:3px }
+#shortcuts button,.promptList button { display:inline-flex; align-items:center; gap:7px; background:transparent; color:var(--muted); font:inherit; font-size:13px; padding:8px 10px; border-radius:10px }
+#shortcuts button:hover,.promptList button:hover { background:var(--active); color:var(--text) }
+.home .promptList { justify-content:center; margin-top:32px }
+.promptList button { color:var(--sub); border:1px solid var(--line2); border-radius:20px; padding:9px 15px }
+.promptList svg { color:var(--mint) }
+.home .foot,.plan:empty { display:none }
+#entry { background:var(--bg); overflow:auto; padding:0; display:block }
+.entry-card { width:100%; min-height:100dvh; grid-template-columns:minmax(0,1fr) minmax(480px,1fr); padding:0; gap:0 }
+.entryFields { align-self:center; justify-self:center; width:min(370px,88%); padding:48px 0; display:grid; gap:12px }
+.entryFields>img { display:none }
+.entryArt { isolation:isolate; position:relative; overflow:hidden; background:radial-gradient(ellipse at 48% 48%,#262354 0%,#11112c 48%,#0b0b18 90%) }
+.entryArt>div { position:absolute; display:flex; align-items:center; gap:12px; left:7%; top:6%; color:white; font:650 17px system-ui; letter-spacing:.09em }
+.entryArt svg { position:absolute; width:100%; height:100%; inset:0; z-index:-1 }
+#entry h1 { font-size:30px; font-weight:650; letter-spacing:-.055em }
+#entryForm { gap:18px }
+#entryForm input { background:var(--card2); border-radius:12px; font-size:15px; height:50px }
+#eCode { font:550 16px var(--mono); letter-spacing:.12em }
+#eCode::placeholder { font:400 15px var(--font); letter-spacing:normal }
+.entry-msg:empty { display:none }
+#entry .entry-go { background:var(--text); color:var(--bg); border:0; margin-top:8px; border-radius:12px }
+.entry-teacher { font-size:13px }
+/* Cloud */
+.cloudPanel { width:min(648px,95vw); max-height:90dvh; background:var(--bg); color:var(--text); border:1px solid var(--line2); padding:0; border-radius:21px; box-shadow:0 24px 90px #0004; font-size:14px }
+.cloudPanel[open] { display:flex; flex-direction:column }
+.cloudPanel::backdrop { background:#09090c85; backdrop-filter:blur(4px) }
+.cloudPanel header,.cloudPanel nav,.cloudPanel button,.cloudActions,.fileHead,.fileOptions label,.run { display:flex; gap:8px; align-items:center }
+.cloudPanel header,.fileHead,.run { justify-content:space-between }
+.cloudPanel header { border-bottom:1px solid var(--line); padding:13px 18px }
+.cloudPanel button { background:var(--card2); border:1px solid var(--line); color:var(--sub); padding:9px 13px; border-radius:10px; font:500 13px var(--font); justify-content:center }
+.cloudPanel header button { color:var(--muted); background:transparent; border:0 }
+.cloudPanel button:hover,.cloudPanel [aria-pressed=true] { background:var(--active); color:var(--text) }
+.cloudPanel button:disabled { opacity:.6; cursor:wait }
+.cloudPanel .solid { background:var(--text); color:var(--bg) }
+.cloudPanel .solid:hover { background:var(--sub); color:var(--bg) }
+.cloudBody { padding:24px 26px; overflow:auto; overscroll-behavior:contain; overflow-wrap:anywhere; min-height:0 }
+.cloudPanel h2 { font-size:21px; font-weight:620; letter-spacing:-.04em; margin:0 0 12px }
+.cloudPanel h3 { font-size:15px; margin-bottom:12px }
+.cloudPanel p,.cloudPanel small { color:var(--muted); line-height:1.65; font-size:13px }
+.cloudPanel p { margin:8px 0 16px }
+.cloudPanel a { color:var(--mint); text-decoration:none }
+.cloudPanel .summary { white-space:pre-wrap; color:var(--sub); font-size:14px }
+.cloudPanel hr { border:none; border-top:1px solid var(--line); margin:24px 0 }
+.sourceRow { display:grid; grid-template-columns:minmax(0,1.5fr) minmax(0,1fr); gap:12px }
+.cloudPanel label { font-size:13px; color:var(--sub); min-width:0 }
+.cloudPanel input:not([type=checkbox]),.cloudPanel textarea,.cloudPanel select { display:block; width:100%; margin:6px 0 14px; padding:11px; font:14px/1.5 var(--font); border-radius:11px; border:1px solid var(--line2); background:var(--card2); color:var(--text); resize:vertical }
+.cloudPanel textarea { min-height:98px }
+.cloudActions { justify-content:flex-end; flex-wrap:wrap; margin-top:18px }
+.fileOptions { max-height:180px; overflow:auto; margin:0 0 15px }
+.fileOptions label { padding:7px 6px; cursor:pointer }
+.fileOptions small { margin-left:auto; white-space:nowrap }
+.fileOptions input { accent-color:var(--mint) }
+.cloudPanel .fileHead input { max-width:60%; padding:6px 10px }
+.cloudPanel .remoteJob,.run { padding:15px 5px; background:none; width:100%; justify-content:space-between; text-align:left; border:0; border-bottom:1px solid var(--line); border-radius:0; font-size:14px }
+.remoteJob small { display:block; margin-top:4px }
+.remoteJob b { color:var(--mint); font-size:12px; white-space:nowrap }
+#cloudError { color:var(--red); margin:0; padding:12px 24px; overflow-wrap:anywhere }
+#cloudError:empty { display:none }
+@media(max-width:760px) {
+ .entry-card { display:flex; justify-content:center; align-items:center }
+ .entryArt { display:none }
+ .entryFields>img { display:block; margin-bottom:18px }
+ .home .main { padding-top:70px }
+ .home .mobileNav { top:6px; left:6px }
+ .home .promptList { margin-top:18px; gap:6px }
+ .promptList button,#shortcuts button { padding:8px; font-size:12px; gap:4px }
+ .home #shortcuts { justify-content:center }
+ .composer .chip { padding:0 5px }
+ .composer .chip select { max-width:132px }
+ .cloudBody { padding:20px 16px }
+ .cloudPanel nav { gap:0 }
+ .cloudPanel header { padding:10px 8px }
+ .cloudPanel header button { padding:10px }
+ .sourceRow { grid-template-columns:100%; gap:0 }
+}
+@media(max-width:360px){ .promptList svg,#shortcuts svg { display:none } }
+
+.cloudPanel,.skillPicker { margin:auto }
+body[data-studio=video] { --mint:#ffbc92; --mint-d:#3a2922 }
+body[data-studio] .home .mobileNav { left:auto }
+.home .mobileNav { align-self:flex-start }
+@media(max-width:1000px){.home .mobileNav{top:6px}}
+@media(max-height:620px){.home .main{justify-content:flex-start;padding-top:58px}.home .promptList{margin-top:12px}}

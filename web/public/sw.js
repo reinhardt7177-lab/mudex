@@ -44,13 +44,14 @@ async function serve(req, parts) {
   }
   const type = mimeOf(parts.at(-1));
   const size = file.size;
+  const isolation = { "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-modals allow-downloads" };
   const range = req.headers.get("range")?.match(/bytes=(\d*)-(\d*)/);
   if (range) {
     const start = range[1] ? Number(range[1]) : 0;
     const end = range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
-    return new Response(file.slice(start, end + 1), { status: 206, headers: { "Content-Type": type, "Content-Range": `bytes ${start}-${end}/${size}`, "Accept-Ranges": "bytes", "Content-Length": String(end - start + 1), "Cache-Control": "no-store" } });
+    return new Response(file.slice(start, end + 1), { status: 206, headers: { ...isolation, "Content-Type": type, "Content-Range": `bytes ${start}-${end}/${size}`, "Accept-Ranges": "bytes", "Content-Length": String(end - start + 1), "Cache-Control": "no-store" } });
   }
-  return new Response(file, { headers: { "Content-Type": type, "Content-Length": String(size), "Accept-Ranges": "bytes", "Cache-Control": "no-store" } });
+  return new Response(file, { headers: { ...isolation, "Content-Type": type, "Content-Length": String(size), "Accept-Ranges": "bytes", "Cache-Control": "no-store" } });
 }
 
 self.addEventListener("fetch", (e) => {

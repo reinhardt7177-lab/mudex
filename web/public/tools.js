@@ -54,26 +54,33 @@ async function checkPage(job, path, seconds = 2.5) {
   const base = `/f/${encodeURIComponent(job)}/${path.split("/").slice(0, -1).map(encodeURIComponent).join("/")}${path.includes("/") ? "/" : ""}`;
   const html = await (await fetch(`/f/${encodeURIComponent(job)}/${path.split("/").map(encodeURIComponent).join("/")}`)).text();
   const probe = `<base href="${base}"><script>(function(){var P=parent;function s(k,m){try{P.postMessage({__mudexCheck:1,k:k,m:String(m).slice(0,400)},"*")}catch(e){}}
+    addEventListener("message",e=>{
+      if(e.source!==P || e.data!=="mudex-report")return;
+      const d=document;
+      P.postMessage({__mudexReport:true,info:{title:d.title,text_chars:(d.body?.innerText??"").trim().length,buttons:d.querySelectorAll("button, [role=button], input[type=button]").length,images:d.images.length,broken_images:[...d.images].filter(i=>i.complete&&!i.naturalWidth).map(i=>i.getAttribute("src")).slice(0,5)}},"*");
+    });
     var oe=console.error;console.error=function(){s("console",[].slice.call(arguments).join(" "));oe.apply(console,arguments)};
     addEventListener("error",function(e){s("error",(e.message||"리소스를 못 불러옴")+(e.filename?" @ "+e.filename.split("/").pop()+":"+e.lineno:"")+(e.target&&e.target.src?" "+e.target.src.split("/").pop():""))},true);
     addEventListener("unhandledrejection",function(e){s("promise",e.reason&&e.reason.message||e.reason)});})();<\/script>`;
   const doc = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => m + probe) : probe + html;
   const issues = [];
-  const onMsg = (e) => { if (e.data?.__mudexCheck) issues.push(`${e.data.k}: ${e.data.m}`); };
+  let info = {};
+  const onMsg = (e) => {
+    if (e.source !== fr.contentWindow) return;
+    if (e.data?.__mudexReport) info = e.data.info;
+    if (e.data?.__mudexCheck) issues.push(`${e.data.k}: ${e.data.m}`); };
   window.addEventListener("message", onMsg);
   const fr = document.createElement("iframe");
   fr.style.cssText = "position:fixed;left:-10000px;top:0;width:1280px;height:800px;opacity:0;pointer-events:none";
-  fr.setAttribute("sandbox", "allow-scripts allow-same-origin");
+  fr.setAttribute("sandbox", "allow-scripts");
   document.body.append(fr);
   fr.srcdoc = doc;
   await new Promise((r) => setTimeout(r, seconds * 1000));
-  let info = {};
-  try {
-    const d = fr.contentDocument;
-    info = { title: d.title, text_chars: (d.body?.innerText ?? "").trim().length, buttons: d.querySelectorAll("button, [role=button], input[type=button]").length, images: d.images.length, broken_images: [...d.images].filter((i) => i.complete && i.naturalWidth === 0).map((i) => i.getAttribute("src")).slice(0, 5) };
-  } catch {}
+  fr.contentWindow.postMessage("mudex-report", "*");
+  await new Promise(resolve => setTimeout(resolve, 100));
   window.removeEventListener("message", onMsg);
   fr.remove();
+  if (info?.text_chars == null) issues.push("페이지 정보를 확인하지 못했습니다.");
   return { path, ...info, errors: issues.slice(0, 20), ok: issues.length === 0 };
 }
 

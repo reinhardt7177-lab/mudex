@@ -8,7 +8,7 @@ const server = http.createServer((req, res) => {
   const pathname = new URL(req.url, "http://localhost").pathname;
   const file = path.join(__dirname, "public", pathname === "/" ? "index.html" : pathname);
   if (!fs.existsSync(file)) return res.writeHead(404).end();
-  res.writeHead(200, { "Content-Type": ({ ".html": "text/html", ".js": "text/javascript", ".css": "text/css" })[path.extname(file)] ?? "text/plain" });
+  res.writeHead(200, { "Content-Type": ({ ".html": "text/html", ".svg": "image/svg+xml", ".js": "text/javascript", ".css": "text/css" })[path.extname(file)] ?? "text/plain" });
   fs.createReadStream(file).pipe(res);
 });
 
@@ -17,7 +17,8 @@ async function main() {
   const browser = await chromium.launch({ executablePath: process.argv[3] });
   try {
     const page = await browser.newPage({viewport:{width:1440,height:900}});
-    page.setDefaultTimeout(4500);
+    page.setDefaultTimeout(12000);
+    await page.context().route("https://mumu-visit-counter.**", r=>r.abort());
     const errors = [], calls = [];
     page.on("pageerror", e => errors.push(e.message));
     await page.route("**/status", r => r.fulfill({json:{image_models:["image-test","image-two"],models:["gpt-5-mini","gpt-5-nano"],budget_usd:5,remaining_usd:5}}));
@@ -29,12 +30,46 @@ async function main() {
       return r.fulfill({json:{output:[{type:"message",content:[{type:"output_text",text:"완료"}]}]}});
     });
     await page.addInitScript(() => {
+      if (window !== top) return;
       if (!localStorage.getItem("mudex.settings")) localStorage.setItem("mudex.settings",JSON.stringify({code:"test",model:"gpt-5-mini"}));
     });
     await page.goto("http://127.0.0.1:"+server.address().port);
     const shot = name => page.screenshot({path:path.join(require("os").tmpdir(),name+".png")});
     await page.waitForSelector("#model option[value='gpt-5-nano|medium']",{state:"attached"});
     await shot("mudex-home");
+    const cloudCalls = [];
+    await page.route("https://api.github.com/**", r => {
+      const url=r.request().url();
+      const data=url.includes("/git/blobs/")?{content:Buffer.from("hello").toString("base64")}:
+        url.includes("/git/trees/")?{tree:[{type:"blob",mode:"100644",path:"index.js",sha:"abc",size:5}]}:
+        url.includes("/commits/")?{sha:"abc",commit:{tree:{sha:"def"}}}:{default_branch:"main"};
+      return r.fulfill({json:data});
+    });
+    await page.route("**/cloud/*",r=>{
+      if(r.request().method()==="POST") {
+        cloudCalls.push(r.request().postDataJSON());
+        return r.fulfill({json:{state:"queued"},status:202});
+      }
+      return r.fulfill({json:{state:"done",summary:"원격 작업 완료",files:[{path:"index.js",content:"world"}]}});
+    });
+    await page.click("#quickGit");
+    await page.fill("#repository","org/repo");
+    await page.fill("#githubToken","fake-test-token");
+    await page.click("#connectGit");
+    await page.click("#chooseSource");
+    await page.fill("#taskPrompt","클라우드 확인");
+    await page.check("#pickFiles input[type=checkbox]");
+    await shot("mudex-cloud");
+    await page.click("#submitTask");
+    await page.waitForSelector(".remoteJob");
+    assert.equal(cloudCalls[0].files[0].content,"hello");
+    assert(!JSON.stringify(cloudCalls).includes("fake-test-token"));
+    await page.reload();
+    await page.click("#openCloud");
+    await page.click(".remoteJob");
+    await page.getByText("원격 작업 완료",{exact:true}).waitFor();
+    await page.click("#closeCloud");
+    await page.waitForSelector("#model option[value='gpt-5-nano|medium']",{state:"attached"});
     await page.selectOption("#imageModel","image-two");
     await page.click("#skills");
     await page.click("dialog summary");
@@ -92,6 +127,11 @@ async function main() {
     await page.waitForSelector(".start");
     await page.setInputFiles("#filePick",{name:"index.html",mimeType:"text/html",buffer:Buffer.from("<h1>Hello</h1>")});
     await page.waitForSelector(".pvframe");
+    const report=await page.evaluate(async()=>{
+      const {CORE_TOOLS}=await import("/tools.js");
+      return CORE_TOOLS.find(t=>t.name==="check_page").run({path:"index.html"},{job:document.querySelector(".job.on").dataset.id});
+    });
+    assert.equal(report.text_chars,5);
     await page.fill("#input","인사 바꿔줘");
     await page.click("#send");
     await page.getByText("완료",{exact:true}).first().waitFor();
@@ -113,6 +153,11 @@ async function main() {
       assert.match(await page.inputValue("#input"),/0\.125초/);
       await shot("mudex-review");
     }
+    const visitor=await browser.newPage({viewport:{width:1366,height:830}});
+    await visitor.goto(page.url());
+    await visitor.waitForSelector("#entry");
+    await visitor.screenshot({path:path.join(require("os").tmpdir(),"mudex-entry.png")});
+    await visitor.close();
     assert.deepEqual(errors,[]);
     console.log("studio checks passed");
   } finally { await browser.close(); }

@@ -1,0 +1,42 @@
+name: Mudex checks
+on:
+  push:
+    branches: ['codex/**', main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  studio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Cloud jobs and GitHub integration
+        run: |
+          node web/cloud-check.mjs
+          node web/github-check.mjs
+          for file in web/src/*.js web/public/*.js; do node --check "$file"; done
+      - name: Browser test dependencies
+        run: |
+          npm install --prefix "$RUNNER_TEMP/test" --no-audit --no-fund --ignore-scripts playwright@1.56.1
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-cjk
+      - name: Desktop, mobile, media and cost regressions
+        run: |
+          pw="$RUNNER_TEMP/test/node_modules/playwright"
+          chrome="$(command -v google-chrome)"
+          ffmpeg -loglevel error -f lavfi -i color=c=blue:s=160x90:d=1 "$RUNNER_TEMP/sample.mp4"
+          node web/studio-check.cjs "$pw" "$chrome" "$RUNNER_TEMP/sample.mp4"
+          node web/image-generation-check.cjs "$pw" "$chrome"
+          node web/image-download-check.cjs "$pw" "$chrome"
+          node web/video-download-check.cjs "$pw" "$chrome" "$RUNNER_TEMP/sample.mp4"
+          node web/teacher-currency-check.cjs "$pw" "$chrome"
