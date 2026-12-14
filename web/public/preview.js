@@ -58,7 +58,19 @@ function observePage() {
   });
   function report(){
     const d=document;
+    const canvases=[...d.querySelectorAll("canvas")].filter(visible);
+    const painted=canvases.some(canvas=>{
+      try{
+        const sample=d.createElement("canvas");
+        sample.width=sample.height=48;
+        const ctx=sample.getContext("2d");
+        ctx.drawImage(canvas,0,0,48,48);
+        const pixels=new Uint32Array(ctx.getImageData(0,0,48,48).data.buffer);
+        return pixels.some(value=>value!==pixels[0]);
+      }catch{return false;}
+    });
     notify({info:{title:d.title.slice(0,180),labels:buttons().slice(0,20).map(caption),overflow:Math.max(0,d.documentElement.scrollWidth-innerWidth),text_chars:(d.body?.innerText??"").trim().length,
+      canvas:!!canvases.length,painted,content:[...d.querySelectorAll("svg,img,video,input,textarea,button")].some(visible)||!!(d.body&&visible(d.body)&&text()),
       buttons:d.querySelectorAll("button,[role=button],input[type=button]").length,
       images:d.images.length, visual:!!d.querySelector("canvas,svg,img,video,iframe,input,textarea,[style*='background']"),
       broken_images:[...d.images].filter(i=>i.complete&&!i.naturalWidth).slice(0,5).map(i=>(i.dataset.file||i.src).slice(0,120))}});
@@ -69,7 +81,8 @@ function observePage() {
 
 export async function pageDocument(job,path,isolated=false,snapshot=null) {
   const w=snapshot||new Workspace(job);
-  const html=await w.readText(path);
+  const raw=await w.readText(path);
+  const html=snapshot&&!raw.trim()?"<body></body>":raw;
   if (!html.trim()) throw Error("HTML 파일이 비어 있어요.");
   const root=snapshot?new URL("https://preview.invalid/"):new URL("/f/"+encodeURIComponent(job)+"/", location.origin);
   const page=new URL(path.split("/").map(encodeURIComponent).join("/"),root);
@@ -135,6 +148,7 @@ export async function mountPreview(frame,job,path,onError,options={}){
       const names=a=>Array.isArray(a)?a.slice(0,20).filter(v=>typeof v==="string").map(v=>v.slice(0,120)):[];
       info={title:typeof raw.title==="string"?raw.title.slice(0,180):"",text_chars:num(raw.text_chars),
         images:num(raw.images),buttons:num(raw.buttons),overflow:num(raw.overflow),visual:raw.visual===true,
+        canvas:raw.canvas===true,painted:raw.painted===true,content:raw.content===true,
         labels:names(raw.labels),broken_images:names(raw.broken_images)};
     }
     if(Array.isArray(e.data.results))finish?.(e.data.results.slice(0,6));
@@ -168,8 +182,10 @@ export async function mountPreview(frame,job,path,onError,options={}){
 
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 export async function checkPage(job,path,seconds=2.5,steps=[]){
+  return checkDocument(await pageDocument(job,path,!!steps.length),steps,{job,path,seconds});
+}
+export async function checkDocument(html,steps=[],{job=null,path="index.html",seconds=1.6,strict=false}={}){
   if(!Array.isArray(steps)||steps.length>6||steps.some(s=>![s?.button,s?.expect].every(v=>typeof v==="string"&&v.trim()&&v.length<=90)))throw Error("버튼과 결과 문구를 90자 이내로 최대 6단계까지 입력하세요.");
-  const html=await pageDocument(job,path,!!steps.length);
   const scenario=steps.map(({button,expect})=>({button,expect}));
   async function inspect(width,height){
     const frame=document.createElement("iframe");
@@ -189,6 +205,10 @@ export async function checkPage(job,path,seconds=2.5,steps=[]){
       const actions=steps.length && start.ok?await view.interact(scenario):[];
       const end=steps.length?await refresh():start;
       const errors=[...new Set([...start.errors,...end.errors])];
+      if(strict){
+        if([start,end].some(s=>!s.content&&!s.painted)&&!errors.length)errors.push("화면에 표시된 내용을 확인할 수 없습니다.");
+        for(const file of new Set([...(start.broken_images||[]),...(end.broken_images||[])]))errors.push("이미지 확인 · "+file);
+      }
       const overflow=Math.max(Number(start.overflow)||0,Number(end.overflow)||0);
       if(overflow>2)errors.push("가로 넘침 "+overflow+"px");
       if(steps.length && actions?.length!==steps.length && !errors.length)errors.push("버튼 검사를 완료하지 못했습니다.");
@@ -215,7 +235,7 @@ export function phaserIterationFix(html,issue){
 }
 
 // Only load the authenticated response in an opaque iframe. Never put source or credentials on a public URL.
-export async function privateDocument(files){
+export async function privateDocument(files,entry="index.html"){
   const asset=new Map(files.map(f=>[f.path,f.data]));
   const raw=path=>{
     const data=atob(asset.get(path));
@@ -240,5 +260,5 @@ export async function privateDocument(files){
     }
     return "data:"+type+";base64,"+asset.get(path);
   }
-  return pageDocument(null,"index.html",true,{readText:raw,resource});
+  return pageDocument(null,entry,true,{readText:raw,resource});
 }

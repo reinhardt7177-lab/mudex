@@ -1,3 +1,4 @@
+import {setupVerification} from "./verification.js";
 import {showChecks,showReviews} from "./checks.js";
 import {guidePicker} from "./guidance.js";
 import { saveSource,readSource,forgetSource,pruneSources } from "./task-sources.js";
@@ -165,7 +166,7 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
       Object.assign(item,receipt.task);
       if(source.project)origins.set(item.id,source.project);
     }else{
-      if(!item.review)await saveSource(item.id,{...source,inputs});
+      if(!item.review)await saveSource(item.id,{...source,inputs,trial:undefined});
       try{await request(item.id,"POST",data);}
       catch(e){await forgetSource(item.id);throw e;}
     }
@@ -295,6 +296,7 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
       ${meta?`<p>${esc(meta.repo)} · ${esc(meta.branch)} · ${esc(meta.sha.slice(0,7))}</p>`:""}
       ${item.linked||item.review?'<div class="commitChecks"></div>':""}
       ${source?.project?`<p>원본 프로젝트 · ${esc(source.project)}</p>`:""}
+      ${source&&current.length&&!item.review?'<section id="verifyTask" aria-label="실행 및 검사"></section>':""}
       ${canContinue?`<details class="follow"><summary id="continueTask">이어서 수정</summary><textarea id="followText" rows="3" placeholder="이번 결과에서 바꿀 부분을 적어 주세요"></textarea><p>현재 버전 전체 파일 ${current.length}개와 요약을 보냅니다. 새 버전이 생기며 사용료가 추가됩니다.</p><button id="sendFollow" class="solid">다음 버전 만들기</button></details>`:""}
       <div class="cloudActions"><button id="deleteTask">삭제</button>${current.length?'<button id="saveFiles">새 프로젝트로 저장</button>':""}
       ${changes.length && source?.project?'<button id="applyFiles" class="solid">원본에 선택 적용</button>':""}
@@ -322,7 +324,13 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
     const selected=()=>Array.from(body.querySelectorAll("[data-pick]:checked"),b=>changes[Number(b.dataset.pick)]);
     const checkedFiles=()=>selected().map(c=>({path:c.path,content:c.after}));
     action("#parentTask",()=>detail(tasks.find(t=>t.id===item.parent)));
-    action("#sendFollow",()=>submit($("#followText").value.trim(),current,source,item,result.summary));
+    let fix;
+    action("#sendFollow",()=>{
+      const prompt=$("#followText").value.trim();
+      const fromCheck=fix&&prompt.includes(fix.note);
+      if(fromCheck&&!fix.valid())throw Error("수정 요청을 작성한 뒤 검사 대상이 바뀌었습니다. 다시 검사하고 요청을 작성하세요.");
+      return submit(prompt,fromCheck?fix.files:current,source,item,result.summary);
+    });
     action("#applyFiles",async()=>{
       const chosen=selected();
       if(!chosen.length)throw Error("변경 파일을 선택하세요.");
@@ -347,6 +355,18 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
       item.pr=item.linked.url;
       if(personal)await space.request("taskLink",{id:item.id,linked:item.linked});
       store();await detail(item);
+    });
+    const root=body.querySelector("#verifyTask");
+    if(root)await setupVerification({root,item,source,current,changes,selected,space,personal,action,esc,
+      onCopy:async files=>{
+        if(!space.name){d.close();space.open();return;}
+        if(!confirm(space.name+"에 선택한 파일 "+files.length+"개를 비공개 검사 사본으로 최대 24시간 보관할까요? 브라우저 기록은 유지되며 별도로 삭제할 수 있습니다. AI 호출과 빌드는 시작하지 않습니다."))return;
+        const id=crypto.randomUUID();
+        await space.request("taskCopy",{id,title:item.title,version:item.version,files});
+        await init(true);
+        await detail(tasks.find(t=>t.id===id));
+      },
+      onFix:value=>{fix=value;}
     });
   }
 }

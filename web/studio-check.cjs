@@ -86,6 +86,8 @@ async function main() {
     await page.click("#openCloud");
     await page.click(".remoteJob");
     await page.getByText("원격 작업 완료",{exact:true}).waitFor();
+    await page.locator("#trialInfo").filter({hasText:"index.html"}).waitFor();
+    assert(await page.isDisabled("#testSelection"));
     await page.click("#continueTask",{timeout:3000});
     await page.fill("#followText","한 번 더 수정");
     await page.click("#sendFollow");
@@ -206,6 +208,14 @@ async function main() {
     await page.waitForFunction(()=>document.querySelectorAll(".remoteJob").length===3);
     await page.locator(".remoteJob").first().click();
     await page.locator('[aria-label="game.js 선택"]').uncheck();
+    await page.click("#testSelection");
+    await page.waitForSelector("[data-screen]");
+    assert.match(await page.innerText("#verifyTask"),/불러오기 실패 · game.js/);
+    assert.equal(await page.locator('[data-screen][data-ok="true"]').count(),0);
+    await page.click('[data-page="tasks"]');
+    await page.locator(".remoteJob").first().click();
+    await page.waitForSelector("[data-screen]");
+    assert(!await page.locator('[aria-label="game.js 선택"]').isChecked());
     await page.click("#applyFiles");
     await page.frameLocator(".pvframe").getByText("Cloud",{exact:true}).waitFor();
     await page.frameLocator(".pvframe").locator("canvas").waitFor();

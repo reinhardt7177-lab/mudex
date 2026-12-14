@@ -41,6 +41,20 @@ export class PersonalTasks {
     }
     if(typeof id!=="string"||!/^[a-f0-9-]{36}$/.test(id))return missing();
     const existing=this.item(id);
+    if(a.action==="taskCopy"){
+      if(existing)return fail(409,"이미 저장된 검사 사본입니다.");
+      if(!Array.isArray(a.files)||!a.files.length||a.files.length>32||size(a.files)>512000||
+         !a.files.every(f=>goodFiles([f]))||new Set(a.files.map(f=>f.path.toLowerCase())).size!==a.files.length)
+        return fail(400,"검사 파일 형식이나 크기를 확인하세요.");
+      if(Array.from(this.sql.exec("SELECT count(*) AS n FROM work"))[0].n>=80)return fail(409,"개인 작업은 80개까지 보관할 수 있습니다.");
+      const expires=Math.min(now+limit,Number(headers.get("X-Ends"))||Infinity);
+      const version=Number.isSafeInteger(a.version)&&a.version>0?a.version:1;
+      const card={id,at:now,expires,version,state:"done",copy:true,model:"검사 사본",title:String(a.title||"프로젝트").slice(0,68)};
+      const files=a.files.map(({path,content})=>({path,content}));
+      this.sql.exec("INSERT INTO work VALUES (?,?,?,?)",id,expires,JSON.stringify(card),JSON.stringify({base:files,inputs:files}));
+      await this.schedule();
+      return reply({task:card});
+    }
     if(!existing&&a.action!=="taskSubmit")return missing();
     const name="account:"+headers.get("X-Bucket")+":"+id;
     const stub=this.jobs.get(this.jobs.idFromName(name));
@@ -82,7 +96,7 @@ export class PersonalTasks {
     const card=JSON.parse(existing.card);
     if(a.action==="taskDelete"){
       this.sql.exec("DELETE FROM work WHERE id=?",id);
-      await run("DELETE");
+      if(!card.copy)await run("DELETE");
       return reply({ok:true});
     }
     if(a.action==="taskLink"){
@@ -95,6 +109,7 @@ export class PersonalTasks {
       return reply({ok:true});
     }
     if(a.action!=="taskRead")return missing();
+    if(card.copy)return reply(a.summary?{state:"done"}:{state:"done",files:[],source:JSON.parse(existing.source),summary:"브라우저에서 선택한 파일로 만든 비공개 검사 사본입니다."});
     const res=await run("GET");
     if(!res.ok)return res.status===404?missing():fail(503,"결과를 불러오지 못했습니다.");
     const result=await res.json();

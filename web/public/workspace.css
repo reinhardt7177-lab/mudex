@@ -224,3 +224,24 @@ body[data-studio=video] #openSpace {display:none}
 .pipeline .failed,.pipeline .expired {color:var(--err-ink)}
 .pipeline .failed b,.pipeline .expired b {outline:1px solid currentColor}
 .spacePanel #cancelBuild {margin:0 10px 12px 0}
+
+#verifyTask {border-block:1px solid var(--line);margin:18px 0;padding:18px 0;overflow-wrap:anywhere}
+#verifyTask [hidden] {display:none}
+.verifyTop,.verifyButtons,.trialScreens {display:flex;gap:8px;align-items:center}
+.verifyTop {justify-content:space-between;font-size:15px;margin-bottom:10px}
+#trialState,.trialLine,#trialInfo,#trialBody small {font-size:12px;color:var(--muted);line-height:1.65}
+#verifyTask .warn,.trialIssue,#verifyTask button[data-screen][data-ok=false] span {color:var(--err-ink)}
+#verifyTask details {margin:10px 0;font-size:13px}
+#verifyTask summary {cursor:pointer;color:var(--sub)}
+#trialFiles div {white-space:pre-wrap;line-height:1.6;font:12px monospace;margin:8px;max-height:140px;overflow:auto}
+#verifyTask textarea {min-height:65px;font-size:13px;margin:10px 0 4px}
+#verifyTask input {font-size:13px}
+.trialScreens {margin:10px 0}
+#verifyTask [data-screen] {flex:1;flex-wrap:wrap;justify-content:space-between;gap:5px;font-size:13px;padding:12px}
+#verifyTask [data-screen] span {color:var(--mint);font-size:12px}
+.trialIssue {font-size:13px;line-height:1.5;margin-bottom:6px}
+.verifyButtons {justify-content:flex-end;flex-wrap:wrap;margin-top:14px}
+.cloudPanel.trialViewer {width:min(96vw,1320px);height:94dvh;max-height:94dvh}
+.trialViewport {position:relative;flex:1;min-height:0;overflow:hidden;margin:10px;display:grid;place-items:center}
+.trialViewer iframe {position:absolute;border:none;background:white;transform-origin:center;border-radius:8px;max-width:none;max-height:none}
+.trialViewer>small {padding:0 18px 12px;color:var(--sub);overflow-wrap:anywhere}

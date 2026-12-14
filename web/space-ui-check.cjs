@@ -45,7 +45,7 @@ async function main() {
     global.fetch=async (url,opts)=>{
       if(url.endsWith("/status"))return Response.json({models:["gpt-6.1-terra"]});
       calls.push(JSON.parse(opts.body));
-      return Response.json({mudex:{cost_usd:0.015},output:[{content:[{type:"output_text",text:JSON.stringify({summary:"Synced result",files:[{path:"main.js",content:"document.body.append('Updated')"}]})}]}]});
+      return Response.json({mudex:{cost_usd:0.015},output:[{content:[{type:"output_text",text:JSON.stringify({summary:"Synced result",files:[{path:"main.js",content:"document.body.append('Updated');document.body.style.minWidth='490px'"}]})}]}]});
     };
     const prod="https://mudex.mumuworld.com";
     const base=process.env.MUDEX_SITE||("http://127.0.0.1:"+server.address().port);
@@ -63,7 +63,7 @@ async function main() {
     }
     await prepare(page);
     const upload=(name,data)=>({name,mimeType:"text/plain",buffer:Buffer.from(data)});
-    await page.setInputFiles("#filePick",[upload("index.html",'<h1>Shared quiz</h1><script type="module" src="./main.js"></script>'),upload("main.js",'localStorage.setItem("level","1");document.body.append("Score saved")')]);
+    await page.setInputFiles("#filePick",[upload("index.html",'<h1>Shared quiz</h1><button onclick="this.textContent=123">Play</button><script type="module" src="./main.js"></script>'),upload("main.js",'localStorage.setItem("level","1");document.body.append("Score saved")')]);
     await page.frameLocator(".pvframe").getByText("Shared quiz").waitFor();
     await page.click("#openSpace",{timeout:3000});
     await page.fill("#accountName","Quiz author");
@@ -110,7 +110,25 @@ async function main() {
     await second.locator("[data-task]").first().click();
     await second.getByText("Synced result",{exact:true}).waitFor();
     assert.equal(await second.locator("#applyFiles").count(),0);
-    await second.click("#continueTask");
+    await second.waitForSelector("#testSelection",{timeout:2500});
+    await second.click("#trialFlow summary");
+    await second.fill("#trialSteps","Play -> 123");
+    await second.click("#testSelection");
+    await second.waitForSelector('[data-screen="390"][data-ok="false"]');
+    assert.equal(await second.locator('[data-screen="1280"][data-ok="true"]').count(),1);
+    await second.screenshot({path:path.join(require("os").tmpdir(),"mudex-verify-mobile.png")});
+    await second.click('[data-screen="390"]');
+    await second.frameLocator("#trialFrame").getByText("Updated",{exact:false}).first().waitFor();
+    await second.click("#exitTrial");
+    await second.click("#trialFix");
+    assert.match(await second.inputValue("#followText"),/390px/);
+    await second.locator("[data-pick]").first().uncheck();
+    await second.getByText("재검사 필요",{exact:true}).waitFor();
+    assert.equal(await second.locator("[data-screen]").count(),0);
+    await second.click("#testSelection");
+    await second.waitForSelector('[data-screen="390"][data-ok="true"]');
+    await second.locator("[data-pick]").first().check();
+    if(!await second.locator("#followText").isVisible())await second.click("#continueTask");
     await second.fill("#followText","Next device");
     await second.click("#sendFollow");
     await second.waitForFunction(()=>document.querySelectorAll("[data-task]").length===2);
@@ -126,6 +144,10 @@ async function main() {
     await second.waitForFunction(()=>document.querySelectorAll("[data-task]").length===1);
     await page.click('[data-page="tasks"]');
     await page.waitForFunction(()=>document.querySelectorAll("[data-task]").length===1,{},{timeout:3000});
+    await page.locator("[data-task]").first().click();
+    await page.waitForSelector('[data-screen="390"][data-ok="true"]');
+    assert(!await page.locator("[data-pick]").first().isChecked());
+    await page.click('[data-page="tasks"]');
     await page.click("#changeScope");
     assert.equal(await page.locator("[data-task]").count(),0);
     await page.click("#changeScope");
@@ -202,6 +224,49 @@ async function main() {
     await second.screenshot({path:path.join(require("os").tmpdir(),"mudex-executed.png")});
     await second.click("#privateSpace");
     await second.frameLocator("#privateFrame").getByText("Private build").waitFor();
+    await page.click("#closeSpace");
+    const taskId=crypto.randomUUID();
+    const req=await spaceRequest(new Request(prod+"/space/account",{method:"POST",headers:{origin:prod,Authorization:"Bearer test","X-Mudex-Key":key},
+      body:JSON.stringify({action:"taskSubmit",id:taskId,input:{prompt:"Verify Vite",model:"gpt-6.1-terra",files:[{path:"package.json",content:'{"dependencies":{"vite":"7"}}'}]}})}),env);
+    assert.equal(req.status,200);
+    await [...jobs.values()][2].alarm();
+    await page.click("#openCloud");await page.locator("[data-task]").first().click();
+    await page.waitForSelector("#testSelection");
+    const previous=agent;
+    await page.click("#testSelection");
+    await page.waitForSelector("#stopTrial");
+    assert.notEqual(previous,agent);
+    const submitted=await (await agent()).json();
+    assert.equal(submitted.files.length,2);
+    await agent({stage:"build",tests:"skipped"});
+    await agent({files:[{path:"index.html",data:btoa("<h1>Built in task</h1><canvas></canvas>")}]});
+    await page.waitForSelector('[data-screen="1280"][data-ok="true"]');
+    assert.match(await page.innerText("#verifyTask"),/테스트 생략/);
+    assert.match(await page.innerText("#verifyTask"),/게임 조작 미검사/);
+    await page.screenshot({path:path.join(require("os").tmpdir(),"mudex-verify-pc.png")});
+    await page.click('[data-screen="1280"]');
+    await page.frameLocator("#trialFrame").getByText("Built in task").waitFor();
+    await page.click("#exitTrial");
+    const blank=await page.evaluate(async()=>{
+      const {checkDocument,privateDocument}=await import("/preview.js");
+      const html=await privateDocument([{path:"index.html",data:btoa("<canvas></canvas>")}]);
+      return (await checkDocument(html,[],{strict:true,seconds:0.6})).screens.map(s=>s.ok);
+    });
+    assert.deepEqual(blank,[false,false]);
+    await page.route("**/cloud/*",r=>r.fulfill({json:r.request().method()==="POST"?{state:"queued"}:{
+      state:"done",summary:"Legacy",files:[{path:"package.json",content:"{}"}]
+    }}));
+    await page.click('[data-page="tasks"]');
+    await page.click("#changeScope");
+    await page.click("#another");
+    await page.selectOption("#source","none");
+    await page.fill("#taskPrompt","Legacy build");
+    await page.click("#submitTask");
+    await page.locator("[data-task]").first().click();
+    await page.getByText("개인 검사 사본 만들기",{exact:true}).click();
+    await page.getByText("격리 실행 및 검사",{exact:true}).waitFor();
+    assert.match(await page.innerText(".cloudPanel[open]"),/비공개 검사 사본/);
+    assert.equal(calls.length,3);
     assert.deepEqual(errors,[]);
     console.log("Space UI private preview, cross-device history, deletion, logout, restore, isolated run cancellation and private build passed");
   } finally { await browser.close(); }

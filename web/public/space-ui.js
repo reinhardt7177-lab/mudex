@@ -243,25 +243,35 @@ export function setupSpace({state,saveProject,esc,icon}){
       await request("cancel",{id,rev,runId:p.run?.id});await refresh(id);
     });
     action("#buildSpace",async()=>{
-      const credential=$("#buildToken").value.trim()||token;
-      const client=await buildClient($("#buildRepo").value,credential);
-      if(!client.exists){
-        if(!confirm(client.repo+"의 "+client.branch+" 브랜치에 .github/workflows/mudex-run-v2.yml 파일을 새 커밋으로 추가할까요? 기존 워크플로가 실행될 수 있습니다."))return;
-        await client.install();
-      }
-      repo=client.repo;token=credential;
-      if(!confirm(repo+" Actions에 v"+rev+" 소스를 전달해 격리 실행할까요? test 스크립트가 있으면 실행 후 빌드합니다. 실행 한도 1회를 사용하며 GitHub 비용이 발생할 수 있습니다."))return;
-      const ticket=secret();
-      const result=await request("build",{id,rev,ticketHash:await digest("Bearer "+ticket)});
-      try{await client.dispatch(result.endpoint,ticket);}
-      catch(e){await request("cancel",{id,rev,runId:result.project.run.id});await refresh(id);throw Error(e.message+" 워크플로 등록 직후라면 잠시 후 다시 시작하세요.");}
-      await refresh(id);
+      const started=await launch({id,rev},$("#buildRepo").value,$("#buildToken").value);
+      if(started)await refresh(id);
     });
     if(p.building)timer=setTimeout(()=>{if(dialog.open&&!busy)$("#reloadSpace")?.click();},8000);
   }
+  async function launch(target,name,credential){
+    const check=!!target.key;
+    const client=await buildClient(name,credential.trim()||token);
+    if(!client.exists){
+      if(!confirm(client.repo+"의 "+client.branch+" 브랜치에 .github/workflows/mudex-run-v2.yml 파일을 새 커밋으로 추가할까요? 기존 워크플로가 실행될 수 있습니다."))return;
+      await client.install();
+    }
+    repo=client.repo;token=credential.trim()||token;
+    if(!confirm(repo+" Actions에 v"+target.rev+" 소스를 전달해 격리 실행할까요? test 스크립트가 있으면 실행 후 빌드합니다. 실행 한도 1회를 사용하며 GitHub 비용이 발생할 수 있습니다."))return;
+    const ticket=secret();
+    const result=await request(check?"checkBuild":"build",{...target,ticketHash:await digest("Bearer "+ticket)});
+    try{await client.dispatch(result.endpoint,ticket);}
+    catch(e){
+      const runId=(result.trial||result.project).run.id;
+      await request(check?"checkCancel":"cancel",{...target,runId});
+      if(!check)await refresh(target.id);
+      throw Error(e.message+" 워크플로 등록 직후라면 잠시 후 다시 시작하세요.");
+    }
+    return result;
+  }
   return {
     get name(){return key&&identity===settings.code?account?.name:null;},
-    request,
+    request,launch,
+    get runner(){return {repo,connected:!!token};},
     open(){document.querySelector("#openSpace").click();}
   };
 }

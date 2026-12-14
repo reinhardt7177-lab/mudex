@@ -1,4 +1,5 @@
 import {usage,reserve,finish,runView,advance} from "./runs.js";
+import {Trials} from "./trials.js";
 import {PersonalTasks} from "./personal.js";
 import {DEFAULT_MODEL} from "../public/models.js";
 import {sourcePath,siteType} from "../public/site-paths.js";
@@ -78,6 +79,7 @@ export class WorkspaceVault {
     this.sql=ctx.storage.sql;
     this.sql.exec("CREATE TABLE IF NOT EXISTS meta (id TEXT PRIMARY KEY, data TEXT NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS parts (project TEXT, kind TEXT, path TEXT, n INTEGER, data TEXT, PRIMARY KEY(project,kind,path,n))");
+    this.trials=new Trials(this,validate,nonce);
   }
   rows(q,...args){return Array.from(this.sql.exec(q,...args));}
   get(id){return JSON.parse(this.rows("SELECT data FROM meta WHERE id=?",id)[0]?.data||"null");}
@@ -104,6 +106,7 @@ export class WorkspaceVault {
     }
     const url=new URL(req.url),bucket=req.headers.get("X-Bucket");
     const [ ,route,,token,...rest]=url.pathname.split("/");
+    if(route==="space"&&typeof input?.action==="string"&&input.action.startsWith("check"))return this.trials.handle(input,req.headers);
     if(route==="space"&&typeof input?.action==="string"&&input.action.startsWith("task")){
       if(!this.get("owner"))return missing();
       return this.tasks.handle(input,req.headers);
@@ -142,7 +145,8 @@ export class WorkspaceVault {
       "Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","Access-Control-Allow-Origin":"*"}});
   }
   runner(id,secret,input){
-    const p=this.get(id);
+    const p=this.get(id)||this.trials.get(id);
+    const save=()=>p.task?this.trials.save(p):this.set(p);
     if(!p?.ticketHash||p.ticketHash!==secret||Date.now()>=p.deadline)return fail(403,"실행 권한이 만료됐습니다.");
     const owner=this.get("owner");
     if(!p.run)return fail(409,"기존 빌드입니다. 새 실행 환경으로 다시 시작하세요.");
@@ -154,7 +158,7 @@ export class WorkspaceVault {
       return fail(409,"중지 요청이 접수되었습니다.");
     }else if(!input||input.stage){
       if(!advance(p.run,input))return fail(409,"실행 순서가 맞지 않습니다.");
-      this.set(p);
+      save();
       return json(input?{ok:true}:{files:this.files(p.id,"source")});
     }else{
       if(p.run.stage!=="build")return fail(409,"테스트 결과를 먼저 확인하세요.");
@@ -163,7 +167,8 @@ export class WorkspaceVault {
       delete p.temp;delete p.until;p.built=p.rev;
       finish(owner,p,"done");
     }
-    this.set(owner);this.set(p);
+    if(p.task)this.put(id,"source",[]);
+    this.set(owner);save();
     return json({ok:true});
   }
   account(bucket,a,end){
