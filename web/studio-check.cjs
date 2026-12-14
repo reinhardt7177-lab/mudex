@@ -93,7 +93,7 @@ async function main() {
     assert.equal(cloudCalls[1].files[0].content,"world1");
     await page.locator(".remoteJob").first().click();
     await page.waitForSelector("#continueTask");
-    assert((await page.locator(".cloudBody").textContent()).includes("$0.0800"));
+    assert((await page.locator("dialog[open] .cloudBody").textContent()).includes("$0.0800"));
     await page.click("#closeCloud");
     await page.waitForSelector("#model");
     await page.selectOption("#imageModel","image-two");
