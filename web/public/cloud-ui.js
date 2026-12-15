@@ -14,6 +14,8 @@ import { github, repoName } from "./github.js";
 import { validPath } from "./paths.js";
 import { settings, fileBlob } from "./backend.js";
 
+const running=t=>["queued","running"].includes(t.state);
+const backoff=failures=>Math.min(60000,4000*2**Math.min(failures-1,4));
 const statuses={queued:"대기 중",running:"실행 중",done:"완료",error:"실패",expired:"만료"};
 const $=s=>document.querySelector(s);
 const encode=encodeURIComponent;
@@ -42,7 +44,7 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
   const watcher=autoReviews(space,()=>!!space.name&&owner===settings.code,task=>{
     watchStatus($("#watchStrip"),watcher,err);
     if(task&&personal){
-      $("#cloudCount").textContent=tasks.filter(t=>["queued","running"].includes(t.state)).length+1;
+      $("#cloudCount").textContent=tasks.filter(running).length+1;
       historyRefresh?.();
     }
   });
@@ -59,7 +61,7 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
   const err=msg=>$("#cloudError").textContent=msg;
   const store=()=>{
     if(!personal)localStorage.setItem(key,JSON.stringify(tasks));
-    const count=tasks.filter(t=>["queued","running"].includes(t.state)).length;
+    const count=tasks.filter(running).length;
     $("#cloudCount").textContent=count || "";
   };
   async function init(usePersonal=!!space.name){
@@ -81,7 +83,7 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
     const r=await fetch("/cloud/"+id,{method,headers:{Authorization:"Bearer "+owner,"Content-Type":"application/json"},body:method==="POST"?JSON.stringify(input):undefined});
     const data=await r.json().catch(()=>({error:"클라우드 서버 응답을 확인하세요."}));
     if (r.status===404 && method==="GET") return {state:"expired"};
-    if (!r.ok || data.error) throw Error(data.error || "클라우드 요청 실패");
+    if (!r.ok || data.error) throw Object.assign(Error(data.error || "클라우드 요청 실패"),{status:r.status});
     return data;
   }
   const action=(selector,fn)=>{
@@ -132,7 +134,7 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
   };
   $("#closeCloud").onclick=()=>{if(!busy)d.close();};
   d.oncancel=e=>{if(busy)e.preventDefault();};
-  d.onclose=()=>{epoch++;clearTimeout(timer);body.replaceChildren();};
+  d.onclose=()=>{epoch++;clearTimeout(timer);historyRefresh=null;body.replaceChildren();};
   $("#openCloud").onclick=()=>open("tasks");
   $("#openGit").onclick=()=>open("github");
   $("#cloudNew").onclick=()=>open("new");
@@ -277,12 +279,13 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
     });
   }
   function historyPage(){
-    body.innerHTML=`<h2>작업함</h2>
+    body.innerHTML=`<div class="inboxHeading"><h2>작업함</h2><small id="syncInbox" role="status"></small>
+      <button id="refreshInbox">새로 고침</button></div>
       <div class="taskScope"><div><b>${personal?esc(space.name)+" · 개인 보관함":"이 브라우저"}</b>
       <small>${personal?"다른 기기에서도 같은 개인 키로 열 수 있습니다.":"개인 키로 로그인하면 새 작업을 다른 기기에서 이어갈 수 있습니다."}</small></div>
       <button id="changeScope">${personal?"브라우저 기록":space.name?"개인 보관함":"개인 키 로그인"}</button></div>
       <div id="watchStrip" hidden></div>
-      <div class="inboxFilters" aria-label="작업 필터"></div><small id="filterHint"></small><div id="remoteJobs"></div><div class="cloudActions"><button class="solid" id="another">새 작업</button></div>`;
+      <div class="inboxFilters" role="group" aria-label="작업 필터"></div><small id="filterHint"></small><div id="remoteJobs"></div><div class="cloudActions"><button class="solid" id="another">새 작업</button></div>`;
     action("#changeScope",async()=>{
       if(!space.name){d.close();space.open();return;}
       filter="all";await init(!personal);navigate("tasks");
@@ -291,13 +294,20 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
     const generation=epoch;
     watchStatus($("#watchStrip"),watcher,err);
     const expiry=t=>t.expires?(t.cost==null?"":" · ")+new Date(t.expires).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})+" 만료":"";
+    const controls=$(".inboxFilters");
+    controls.innerHTML=Object.entries(filters).map(([k,label])=>
+      `<button data-inbox="${k}">${label} <span></span></button>`).join("");
+    const buttons=Array.from(controls.querySelectorAll("button"));
+    for(const button of buttons)button.onclick=()=>{if(!busy){filter=button.dataset.inbox;draw();}};
     const draw=()=>{
       const now=Date.now();
       const rows=tasks.map((t,i)=>({t,i,flags:groups(t,now)}));
       const matches=(r,k)=>k==="all"||r.flags.includes(k);
-      $(".inboxFilters").innerHTML=Object.entries(filters).map(([k,label])=>
-        `<button data-inbox="${k}" aria-pressed="${k===filter}">${label} <span>${rows.filter(r=>matches(r,k)).length}</span></button>`).join("");
-      for(const button of body.querySelectorAll("[data-inbox]"))button.onclick=()=>{if(!busy){filter=button.dataset.inbox;draw();}};
+      for(const button of buttons){
+        const k=button.dataset.inbox;
+        button.setAttribute("aria-pressed",String(k===filter));
+        button.querySelector("span").textContent=rows.filter(r=>matches(r,k)).length;
+      }
       $("#filterHint").textContent=({all:"",failed:"AI 작업이나 실행 및 검사가 실패한 작업입니다.",pending:"완료된 작업과 리뷰 초안을 확인하고 검토 완료로 표시하세요.",soon:"2시간 이내에 만료되는 작업입니다. 필요한 결과를 미리 저장하세요."})[filter];
       const list=rows.filter(r=>matches(r,filter));
       if(filter==="soon")list.sort((a,b)=>a.t.expires-b.t.expires);
@@ -308,33 +318,98 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
       for(const b of body.querySelectorAll("[data-task]")) action('[data-task="'+b.dataset.task+'"]',()=>detail(tasks[+b.dataset.task]));
     };
     draw();
-    historyRefresh=()=>{if(generation===epoch){clearTimeout(timer);timer=setTimeout(update,200);}};
-    async function update(){
+    let updating=false,queued=false,failures=0;
+    const sync=$("#syncInbox"),button=$("#refreshInbox");
+    const stamped=()=>{sync.textContent=new Date().toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit"})+" 업데이트";};
+    const schedule=delay=>{
       if(generation!==epoch)return;
-      if(busy){timer=setTimeout(update,1000);return;}
-      const pending=tasks.filter(t=>["queued","running"].includes(t.state));
-      if(!pending.length&&!personal){draw();timer=setTimeout(update,60000);return;}
+      clearTimeout(timer);
+      timer=setTimeout(update,delay);
+    };
+    historyRefresh=()=>{queued=true;if(!updating)schedule(200);};
+    button.onclick=()=>{if(!busy&&!updating)update(true);};
+    async function update(manual=false){
+      if(generation!==epoch||updating)return;
+      if(busy)return schedule(1000);
+      clearTimeout(timer);
+      updating=true;
+      button.setAttribute("aria-disabled","true");
+      if(manual)sync.textContent="확인 중…";
+      let delay=personal?30000:60000;
       try{
-        if(!pending.length){
-          const {tasks:list}=await space.request("taskList");
-          if(generation!==epoch)return;
-          if(JSON.stringify(list)!==JSON.stringify(tasks)){
-            tasks=list;store();navigate("tasks");return;
-          }
-          draw();timer=setTimeout(update,30000);
-          return;
+        let list=tasks;
+        if(manual||failures||!tasks.some(running)||queued){
+          queued=false;
+          list=personal?(await space.request("taskList")).tasks:JSON.parse(localStorage.getItem(key)||"[]");
         }
-        await Promise.all(pending.map(async t=>{updateTask(t,await request(t.id,"GET",{summary:true}));}));
         if(generation!==epoch)return;
-        draw();store();timer=setTimeout(update,4000);
+        if(busy){delay=1000;return;}
+        const pending=list.filter(running);
+        // Apply a complete response to the current view only. Don't rewrite a task opened mid-fetch.
+        const results=await Promise.all(pending.map(t=>request(t.id,"GET",{summary:true})));
+        if(generation!==epoch)return;
+        if(busy){delay=1000;return;}
+        const focused=document.activeElement?.dataset.task;
+        const activeId=focused!=null?tasks[Number(focused)]?.id:null;
+        pending.forEach((t,i)=>updateTask(t,results[i]));
+        tasks=list;
+        if(personal||pending.length)store();
+        else $("#cloudCount").textContent="";
+        draw();
+        if(activeId){
+          const index=tasks.findIndex(t=>t.id===activeId);
+          (body.querySelector('[data-task="'+index+'"]')||button).focus({preventScroll:true});
+        }
+        failures=0;stamped();
+        if(tasks.some(running))delay=4000;
       }catch(e){
         if(generation!==epoch)return;
-        if(personal&&[403,404].includes(e.status))return open("tasks");
-        err(e.message);
+        if(personal&&[401,403,404].includes(e.status))return open("tasks");
+        failures++;
+        delay=backoff(failures);
+        sync.textContent="연결 지연 · "+delay/1000+"초 후 다시 시도";
+      }finally{
+        updating=false;button.removeAttribute("aria-disabled");
+        schedule(queued?200:delay);
       }
     }
-    if(tasks.some(t=>["queued","running"].includes(t.state)))timer=setTimeout(update,0);
-    else timer=setTimeout(update,30000);
+    stamped();
+    schedule(tasks.some(running)?0:30000);
+  }
+  function watchDetail(item){
+    const generation=epoch;
+    let failures=0,notice="";
+    const schedule=delay=>{
+      if(generation===epoch)timer=setTimeout(check,delay);
+    };
+    async function check(){
+      if(generation!==epoch)return;
+      if(busy)return schedule(1000);
+      try{
+        const next=await request(item.id,"GET",{summary:true});
+        if(generation!==epoch)return;
+        if(busy)return schedule(1000);
+        if(notice&&$("#cloudError").textContent===notice)err("");
+        failures=0;
+        if(next.state!==item.state&&!running(next)){
+          busy=true;
+          try{await detail(item);}finally{busy=false;}
+          return;
+        }
+        schedule(running(next)?2400:30000);
+      }catch(e){
+        if(generation!==epoch)return;
+        if(busy)return schedule(1000);
+        if(personal&&([401,403,404,410].includes(e.status)||Date.now()>=item.expires)){
+          body.replaceChildren();tasks=[];store();err(e.message);
+          return;
+        }
+        const delay=backoff(++failures);
+        notice="연결 지연 · "+delay/1000+"초 후 작업 상태를 다시 확인합니다.";
+        err(notice);schedule(delay);
+      }
+    }
+    schedule(running(item)?1800:Math.max(0,Math.min(item.expires-Date.now(),30000)));
   }
   async function detail(item){
     let result;
@@ -386,37 +461,7 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
       ${changes.length && meta && !item.pr && !link?'<button class="solid" id="createPull">초안 PR 만들기</button>':""}
       ${!link&&item.pr?.startsWith("https://github.com/")?`<a href="${esc(item.pr)}" target="_blank" rel="noreferrer">PR 열기 ↗</a>`:""}</div>`;
     body.scrollTop=0;
-    if(item.repair&&["queued","running"].includes(item.state)){
-      const generation=epoch;
-      const poll=async()=>{
-        if(generation!==epoch)return;
-        if(busy){timer=setTimeout(poll,1000);return;}
-        try{
-          const next=await request(item.id,"GET",{summary:true});
-          if(generation!==epoch)return;
-          if(busy||["queued","running"].includes(next.state)){timer=setTimeout(poll,2400);return;}
-          busy=true;
-          try{await detail(item);}finally{busy=false;}
-        }catch(e){if(generation===epoch)err(e.message);}
-      };
-      timer=setTimeout(poll,1800);
-    }else if(personal){
-      const generation=epoch;
-      const check=async()=>{
-        if(generation!==epoch)return;
-        if(!busy){
-          try{await request(item.id,"GET",{summary:true});}
-          catch(e){
-            if(generation===epoch&&!busy){
-              body.replaceChildren();tasks=[];store();err(e.message);
-            }
-            return;
-          }
-        }
-        if(generation===epoch)timer=setTimeout(check,30000);
-      };
-      timer=setTimeout(check,Math.max(0,Math.min(item.expires-Date.now(),30000)));
-    }
+    if(personal||running(item))watchDetail(item);
     action("#backInbox",()=>personal?open("tasks"):navigate("tasks"));
     const saveReview=async(action,data)=>{
       if(personal)Object.assign(item,(await space.request(action,{id:item.id,...data})).task);

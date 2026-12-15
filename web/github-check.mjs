@@ -123,3 +123,35 @@ assert.deepEqual(groups({state:"done",failedCheck:true},now),["failed"]);
 assert.deepEqual(groups({state:"expired"},now),[]);
 assert.equal(reviewScope([{path:"a.js",content:"ok"},{path:"config.json",content:"password=not-public"}]).length,1);
 console.log("Inbox grouping, patch scope and commit-bound comment approval passed");
+
+const {autoReviews}=await import("./public/review-automation.js");
+{
+  const repo="org/repo",requests=[];
+  const make=n=>({number:n,state:"open",head:{ref:"work",sha:String(n).repeat(40),repo:{full_name:repo}}});
+  let ready=false;
+  const client=github("test",async url=>{
+    if(url.includes("/pulls?"))return Response.json(ready?[make(1),make(2),make(3)]:[]);
+    if(url.includes("/pulls/1/"))return Response.json({message:"Gone"},{status:404});
+    if(url.includes("/files?"))return Response.json([{filename:"main.js",patch:"+const a=1;"}]);
+    if(url.endsWith("/pulls/2"))return Response.json(make(4)); // head changed during the scan
+    if(url.endsWith("/pulls/3"))return Response.json(make(3));
+    throw Error(url);
+  });
+  const space={request:async(action,input)=>{
+    if(action==="taskWatch")return {session:"one",cap:2,used:0};
+    if(action==="taskWatchStatus")return {active:true,cap:2,used:requests.length};
+    if(action==="taskAuto"){requests.push(input.number);return {task:{}};}
+    throw Error(action);
+  }};
+  const watcher=autoReviews(space,()=>true,()=>{});
+  globalThis.confirm=()=>true;
+  try{
+    await watcher.start(client,repo,2);
+    ready=true;
+    await watcher.scan();
+    await watcher.scan();
+    assert.deepEqual(requests,[3]);
+    assert.match(watcher.current.note,/2건/);
+  }finally{watcher.clear();delete globalThis.confirm;}
+  console.log("Changed and unavailable PRs do not block other reviews or cause repeat charges");
+}

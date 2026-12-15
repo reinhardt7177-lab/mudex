@@ -10,6 +10,7 @@ export function usage(owner){
 }
 export function runView(p){
   if(p.ticketHash&&p.deadline<=Date.now()&&p.run)return {...p.run,state:"expired",ended:p.deadline};
+  if(p.ticketHash&&p.run?.server&&p.run.stage==="serve")return {...p.run,remaining:Math.max(0,p.deadline-Date.now())};
   return p.run;
 }
 export function saveEnvironment(record,request,active){

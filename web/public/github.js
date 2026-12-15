@@ -133,8 +133,8 @@ export function github(token="", request=fetch) {
     async reviewFiles(repo,n,sha,automatic=false){
       const list=await api(repo,"/pulls/"+number(n)+"/files?per_page=100");
       const pr=await prInfo(repo,n);
-      if(pr.state!=="open"||pr.head.sha!==sha)throw Error("PR이 변경됐습니다. 목록을 다시 열어 주세요.");
-      if(automatic&&(pr.draft||pr.head.repo?.full_name?.toLowerCase()!==repo.toLowerCase()))throw Error("자동 리뷰 대상에서 제외된 PR입니다.");
+      if(pr.state!=="open"||pr.head?.sha!==sha)throw Object.assign(Error("PR이 변경됐습니다. 목록을 다시 열어 주세요."),{code:"PR_CHANGED"});
+      if(automatic&&(pr.draft||pr.head.repo?.full_name?.toLowerCase()!==repo.toLowerCase()))throw Object.assign(Error("자동 리뷰 대상에서 제외된 PR입니다."),{code:"PR_CHANGED"});
       const files=list.filter(f=>validPath(f.filename)&&typeof f.patch==="string"&&f.patch.length>0)
         .map(f=>({path:f.filename,content:f.patch}));
       return {files,omitted:Math.max(0,pr.changed_files-files.length)};

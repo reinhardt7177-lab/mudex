@@ -63,6 +63,22 @@ module.exports=async function checkInbox(page,finish){
   assert(await page.locator("[data-task]").count()>0);
   await page.click('[data-inbox="pending"]');
   await draft.waitFor();
+  const pending=page.locator('[data-inbox="pending"]');
+  assert(await pending.evaluate(el=>el===document.activeElement),"Filter must retain keyboard focus");
+  let attempts=0;
+  await page.route("**/space/account",async r=>{
+    if(r.request().postDataJSON().action==="taskList"&&++attempts===1)
+      return r.fulfill({status:503,json:{error:"Temporary failure"}});
+    await r.fallback();
+  });
+  await page.click("#refreshInbox");
+  await page.locator("#syncInbox").filter({hasText:"다시 시도"}).waitFor();
+  assert(await draft.isVisible());
+  await pending.focus();
+  await page.locator("#syncInbox").filter({hasText:"업데이트"}).waitFor({timeout:8500});
+  assert.equal(attempts,2);
+  assert(await pending.evaluate(el=>el===document.activeElement&&el.getAttribute("aria-pressed")==="true"));
+  assert(await draft.isVisible());
   const shot=name=>page.screenshot({path:path.join(require("os").tmpdir(),"mudex-inbox-"+name+".png")});
   await page.setViewportSize({width:1440,height:900});
   await shot("desktop");
@@ -73,9 +89,32 @@ module.exports=async function checkInbox(page,finish){
   await page.waitForSelector("#watchPause",{state:"detached"});
   await page.evaluate(()=>window.reviewTick());
   assert.equal(claims,1);
+  await page.evaluate(()=>{
+    const schedule=window.setTimeout;
+    window.setTimeout=(fn,delay,...args)=>{
+      if(delay===30000)window.detailCheck=fn;
+      return schedule(fn,delay,...args);
+    };
+  });
   await draft.click();
   await page.click(".reviewPost summary");
   await page.fill("#reviewBody","Checked comment");
+  let disrupted=false;
+  await page.route("**/space/account",async r=>{
+    const data=r.request().postDataJSON();
+    if(!disrupted&&data.action==="taskRead"&&data.summary){
+      disrupted=true;
+      return r.fulfill({status:503,json:{error:"Temporary failure"}});
+    }
+    await r.fallback();
+  });
+  await page.evaluate(()=>window.detailCheck());
+  assert(disrupted);
+  assert(await page.locator("#reviewBody").isVisible(),"A transient check failure removed the draft");
+  assert.equal(await page.inputValue("#reviewBody"),"Checked comment");
+  await page.getByText(/다시 확인/).first().waitFor();
+  await page.locator("#cloudError").waitFor({state:"hidden",timeout:7500});
+  assert.equal(await page.inputValue("#reviewBody"),"Checked comment");
   assert.equal(posts.length,0);
   await page.evaluate(()=>{const original=window.confirm;window.confirm=()=>{window.confirm=original;return false;};});
   await page.click("#postReview");

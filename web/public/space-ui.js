@@ -1,4 +1,4 @@
-import {serverURL,serverScreen,serverControls,serverTarget,serving} from "./server-ui.js";
+import {monitorServer,serverURL,serverScreen,serverControls,serverTarget,serving} from "./server-ui.js";
 import {environmentEditor} from "./environment-ui.js";
 import {runSettings,parseSteps} from "./environment.js";
 import {privateDocument,mountPreview,checkDocument} from "./preview.js";
@@ -26,8 +26,9 @@ export function setupSpace({state,saveProject,esc,icon}){
   const $=s=>dialog.querySelector(s),panel=$(".cloudBody"),status=$(".spaceStatus");
   let key="",identity="",account=null,busy=false,timer,scope="";
   const credentials=new Map(),connected=name=>credentials.has(name.toLowerCase());
-  let detachServer;
+  let detachServer,detachRun;
   function leavePreview(){
+    detachRun?.();detachRun=null;
     detachServer?.();detachServer=null;
     if(serverTarget())history.replaceState(null,"",location.pathname+location.search);
     clearTimeout(timer);
@@ -42,7 +43,7 @@ export function setupSpace({state,saveProject,esc,icon}){
     if(!b)return;
     b.onclick=async()=>{
       if(busy)return;
-      clearTimeout(timer);busyUI(true);status.textContent="처리 중…";
+      busyUI(true);status.textContent="처리 중…";
       try{await fn();if(status.textContent==="처리 중…")status.textContent="";}
       catch(e){status.textContent=e.message;}
       finally{busyUI(false);}
@@ -53,7 +54,7 @@ export function setupSpace({state,saveProject,esc,icon}){
     if(!/^[a-f0-9]{64}$/.test(credential))throw Error("64자리 개인 키를 확인하세요.");
     const data=JSON.stringify({action,...body});
     if(new Blob([data]).size>8388608)throw Error("인코딩 후 8MB를 넘습니다. 파일 선택을 줄여 주세요.");
-    const r=await fetch("/space/account",{method:"POST",redirect:"error",cache:"no-store",headers:{"Content-Type":"application/json",Authorization:"Bearer "+identity,"X-Mudex-Key":credential},body:data});
+    const r=await fetch("/space/account",{method:"POST",signal:action==="serverStatus"?AbortSignal.timeout(6000):undefined,redirect:"error",cache:"no-store",headers:{"Content-Type":"application/json",Authorization:"Bearer "+identity,"X-Mudex-Key":credential},body:data});
     const result=await r.json().catch(()=>null);
     if(!r.ok||!result)throw Object.assign(Error(result?.error||"저장소에 연결하지 못했습니다."),{status:r.status});
     return result;
@@ -82,7 +83,7 @@ export function setupSpace({state,saveProject,esc,icon}){
   async function connect(k,name){
     const result=await request(name?"create":"list",{name},k);
     key=k;account=result;scope=(await digest(k)).slice(0,20);notify();
-    if(!name)return serverTarget()?refresh():home();
+    if(!name)return serverTarget()?showProjects():home();
     panel.innerHTML=`<h2>개인 키를 보관하세요</h2><p>다른 기기에서도 같은 키로 로그인합니다. 키를 잃어버리면 복구할 수 없습니다. 다른 사람에게 공유하지 마세요.</p>
     <label>내 개인 키<input id="issuedKey" readonly value="${k}" spellcheck="false"></label>
     <div class="cloudActions"><button id="copyKey">키 복사</button><button id="keySaved" class="solid">보관했어요</button></div>`;
@@ -108,6 +109,9 @@ export function setupSpace({state,saveProject,esc,icon}){
   const bind=(id,p)=>localStorage.setItem(binding(id),JSON.stringify({id:p.id,rev:p.rev}));
   async function refresh(id){
     account=await request("list");
+    return showProjects(id);
+  }
+  async function showProjects(id){
     const link=serverTarget();
     if(link&&!id){
       const found=account.projects.find(p=>p.id===link[1]&&p.run?.id===link[2]&&serving(p));
@@ -283,7 +287,9 @@ export function setupSpace({state,saveProject,esc,icon}){
     action("#cancelBuild",()=>stopRun(p));
     if(serving(p)){
       $("#openServer").addEventListener("click",event=>event.preventDefault());
-      action("#openServer",()=>inspectServer(p));
+      action("#openServer",async()=>{
+        try{await inspectServer(p);}catch(e){detail(p);throw e;}
+      });
       action("#copyServer",async()=>{await navigator.clipboard.writeText(serverURL(p));status.textContent="본인 전용 주소를 복사했습니다.";});
     }
     const editor=!p.building&&environmentEditor({
@@ -310,15 +316,49 @@ export function setupSpace({state,saveProject,esc,icon}){
       }catch(e){result.textContent="검사 중단";throw e;}
     });
     action("#startServer",async()=>{
+      const environment=editor.forBuild();
       await request("serverCheck",{id,rev});
-      const started=await launch({id,rev,server:true,environment:editor.forBuild()},$("#buildToken").value);
+      const started=await launch({id,rev,server:true,environment},$("#buildToken").value);
       if(started)await refresh(id);
     });
     action("#buildSpace",async()=>{
       const started=await launch({id,rev,environment:editor.forBuild()},$("#buildToken").value);
       if(started)await refresh(id);
     });
-    if(p.building)timer=setTimeout(()=>{if(dialog.open&&!busy)$("#reloadSpace")?.click();},8000);
+    if(serving(p)){
+      const label=$(".serverLive small"),clock=label.querySelector("time");
+      const button=$("#copyServer");
+      detachRun=monitorServer({p,request,clock,
+        recover(waiting){
+          label.firstChild.textContent=waiting?"연결을 다시 확인 중 · ":"개인 키 로그인 필요 · ";
+          button.disabled=waiting;
+        },
+        disconnect(message){
+          label.textContent=message;
+          $(".serverLive .cloudActions").hidden=true;
+          $("#runState").textContent="연결 종료";
+          scheduleRefresh(0);
+        }
+      });
+    }else if(p.building)scheduleRefresh(8000);
+    function scheduleRefresh(delay){
+      const reload=$("#reloadSpace");
+      timer=setTimeout(async()=>{
+        if(!dialog.open||!reload.isConnected)return;
+        if(busy)return scheduleRefresh(1000);
+        try{
+          const result=await request("list");
+          if(!dialog.open||!reload.isConnected)return;
+          if(busy)return scheduleRefresh(1000);
+          account=result;
+          await showProjects(id);
+        }catch(e){
+          if(!reload.isConnected)return;
+          status.textContent=e.message;
+          if(!e.status||e.status>=500)scheduleRefresh(8000);
+        }
+      },delay);
+    }
   }
   async function launch(target,credential){
     const check=!!target.key;

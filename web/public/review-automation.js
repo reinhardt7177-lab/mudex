@@ -43,12 +43,18 @@ export function autoReviews(space,valid,changed){
       watch.used=rule.used;
       if(rule.used>=rule.cap){watch.note="한도 도달 · 추가 요청 중지";return;}
       const pulls=await client.openHeads(repo);
-      let submitted=0,skipped=0;
+      let submitted=0,skipped=0,deferred=0;
       for(const pr of pulls){
         if(!active(watch))return;
         if(!eligible(repo,pr)||seen.has(pr.head.sha))continue;
         const {sha,ref:branch}=pr.head;
-        const patch=await client.reviewFiles(repo,pr.number,sha,true);
+        let patch;
+        try{patch=await client.reviewFiles(repo,pr.number,sha,true);}
+        catch(e){
+          // One closed, changed or missing PR must not starve the remaining queue.
+          if(e.code==="PR_CHANGED"||e.status===404){deferred++;continue;}
+          throw e;
+        }
         if(!active(watch))return;
         const files=reviewScope(patch.files);
         if(!files.length){skipped++;seen.add(sha);continue;}
@@ -64,6 +70,7 @@ export function autoReviews(space,valid,changed){
         }
       }
       watch.note=submitted?"리뷰 "+submitted+"건 접수":skipped?"검토할 패치 없음 · "+skipped+"건 제외":"새 변경 없음";
+      if(deferred)watch.note+=" · 변경 또는 접근 불가 "+deferred+"건 보류";
       if(watch.used>=watch.cap)watch.note+=" · 한도 도달";
     }catch(e){
       watch.note=e.message;

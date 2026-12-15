@@ -20,8 +20,32 @@ module.exports=async(page,agent,key,prepare)=>{
   await page.setViewportSize({width:390,height:844});
   assert(await page.locator(".spacePanel .cloudBody").evaluate(el=>el.scrollWidth<=el.clientWidth));
   await shot("mobile");
+  const clock=page.locator(".serverLive small");
+  const before=await clock.innerText();
+  assert(!before.includes("0분 00초 남음"));
+  await page.evaluate(()=>Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async()=>{}}}));
+  await page.click("#copyServer");
+  await page.waitForFunction(old=>document.querySelector(".serverLive small")?.innerText!==old,before,{timeout:3200});
+  assert(await page.locator("#copyServer").evaluate(el=>el===document.activeElement));
+  await page.evaluate(()=>{delete navigator.clipboard;});
+  let submitted=0;
+  await page.route("**/space/account",async route=>{
+    if(route.request().postDataJSON().path==="/api/test"){
+      submitted++;
+      await new Promise(resolve=>setTimeout(resolve,4300));
+    }
+    await route.fallback();
+  });
   const send=async(path,type,body)=>{
-    const {job}=await (await api({poll:true})).json();
+    // A four-second poll may end before the browser's request reaches the vault.
+    let job;
+    for(let i=0;i<3&&!job;i++){
+      const poll=await api({poll:true});
+      assert.equal(poll.status,200);
+      const message=await poll.json();
+      assert(!message.stop);
+      job=message.job;
+    }
     assert.equal(job?.path,path);
     assert.equal((await api({reply:{id:job.id,status:200,type,body}})).status,200);
     return job;
@@ -37,6 +61,18 @@ module.exports=async(page,agent,key,prepare)=>{
   };
   await page.click("#openServer");
   await open(page);
+  assert.equal(submitted,1,"Do not retry an app POST");
+  const frame=page.frameLocator("#privateFrame");
+  let statusCalls=0;
+  await page.route("**/space/account",async route=>{
+    if(route.request().postDataJSON().action==="serverStatus"&&++statusCalls===1)
+      return route.fulfill({status:503,json:{error:"temporary test outage"}});
+    await route.fallback();
+  });
+  await page.getByText(/연결을 다시 확인/).waitFor({timeout:8500});
+  await frame.getByText("API connected").waitFor({timeout:6000});
+  assert(statusCalls>=2);
+  assert.equal(submitted,1);
   const external=await page.context().browser().newPage();
   external.setDefaultTimeout(8000);
   await external.route("https://mumu-visit-counter.**",r=>r.abort());
