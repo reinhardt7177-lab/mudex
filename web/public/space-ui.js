@@ -1,4 +1,6 @@
-import {privateDocument,mountPreview} from "./preview.js";
+import {environmentEditor} from "./environment-ui.js";
+import {runSettings,parseSteps} from "./environment.js";
+import {privateDocument,mountPreview,checkDocument} from "./preview.js";
 import {sourcePath,siteType} from "./site-paths.js";
 import {buildClient} from "./build-client.js";
 import {activeRuns,fileBlob,settings} from "./backend.js";
@@ -21,14 +23,15 @@ export function setupSpace({state,saveProject,esc,icon}){
   dialog.innerHTML=`<header><b>동기화 · 배포</b><button id="closeSpace" aria-label="닫기">${icon("x",18)}</button></header><div class="cloudBody"></div><p class="spaceStatus" role="status"></p>`;
   document.body.append(dialog);
   const $=s=>dialog.querySelector(s),panel=$(".cloudBody"),status=$(".spaceStatus");
-  let key="",identity="",account=null,busy=false,timer,repo="",token="",scope="";
+  let key="",identity="",account=null,busy=false,timer,scope="";
+  const credentials=new Map(),connected=name=>credentials.has(name.toLowerCase());
   function leavePreview(){
     clearTimeout(timer);
     dialog.classList.remove("inspecting");
     $("#privateFrame")?.remove();
   }
   const notify=()=>document.dispatchEvent(new Event("mudex-account"));
-  const clear=()=>{key=identity=repo=token=scope="";account=null;clearTimeout(timer);notify();};
+  const clear=()=>{key=identity=scope="";credentials.clear();account=null;clearTimeout(timer);notify();};
   const busyUI=value=>{busy=value;dialog.toggleAttribute("aria-busy",value);panel.inert=value;};
   const action=(selector,fn)=>{
     const b=$(selector);
@@ -181,7 +184,7 @@ export function setupSpace({state,saveProject,esc,icon}){
     return `<section class="runBox" aria-label="격리 실행">
       <div class="runTop"><strong id="runState" role="status" class="${state==="failed"?"attention":""}">${label}</strong>
         <small>${run?elapsed+"초 · ":""}GitHub Actions</small></div>
-      <ol class="pipeline">${line}</ol>
+      <ol class="pipeline">${line}</ol><small>${esc(runSettings(run))}</small>
       ${state==="failed"?'<p class="attention">'+note[run.stage]+'</p>':""}
       ${run?.tests==="skipped"?"<p>test 스크립트가 없어 테스트를 건너뛰었습니다.</p>":""}
       ${p.built&&state&&state!=="done"?"<p>마지막으로 성공한 빌드가 미리보기와 배포에 사용됩니다.</p>":""}
@@ -202,15 +205,19 @@ export function setupSpace({state,saveProject,esc,icon}){
       ${built?runPanel(p):""}
       <div class="cloudActions"><button class="solid" id="privateSpace" ${locked}>나만 미리보기</button><button id="pullSpace">이 기기에 사본 열기</button></div>
       <p>외부 링크를 만들지 않고 저장한 파일로 실행합니다. 외부 스크립트와 통신은 제한됩니다.</p>
-      ${built?`<hr><h3>프로젝트 격리 실행</h3>
-      <p>동시 1건 · 최대 12분 · CPU 2개 · 메모리 4GB<br>설치 후 네트워크를 끕니다. test 스크립트가 있으면 npm test를 거쳐 정적 빌드를 실행합니다. GitHub Actions 비용이 발생할 수 있습니다.</p>
-      ${p.building?`<button id="cancelBuild" ${p.run?.state==="stopping"?"disabled":""}>실행 중지</button>`:`<details ${!p.built?"open":""}><summary>GitHub 실행 환경</summary>
-      <p>초기 커밋이 있는 전용 비공개 저장소를 사용하세요. 최초 설정에는 Contents와 Workflows 쓰기, 실행에는 Contents 읽기와 Actions 쓰기가 필요합니다.</p>
-      <label>전용 저장소<input id="buildRepo" value="${esc(repo)}" placeholder="소유자/저장소"></label>
-      <label>GitHub 토큰<input type="password" autocomplete="off" id="buildToken" placeholder="${token?"이 탭에 연결됨":"github_pat_…"}"></label>
-      <div class="cloudActions"><a href="/mudex-build.yml" target="_blank" rel="noreferrer">워크플로 보기</a><button id="buildSpace" class="solid" ${account.usage.activeUntil||!account.usage.remaining?"disabled":""}>격리 실행</button></div></details>`}
-      ${repo?`<a href="https://github.com/${esc(repo)}/actions" target="_blank" rel="noreferrer">Actions 기록 ↗</a>`:""}
-      ${p.error?`<p class="attention">${esc(p.error)}</p>`:""}`:""}
+      ${p.building?`<button id="cancelBuild" ${p.run?.state==="stopping"?"disabled":""}>실행 중지</button>`:`
+      <details class="projectEnv" ${built&&!p.built?"open":""}><summary>실행 환경 · ${esc(p.environment?.repo||"검사 설정")}</summary>
+      ${built?`<p>전용 비공개 저장소를 사용하세요. 첫 설치에는 Contents·Workflows 쓰기, 실행에는 Contents 읽기와 Actions 쓰기가 필요합니다. 설치 후 네트워크를 끄고 테스트와 빌드를 진행합니다.</p>`:""}
+      <label>전용 저장소<input id="buildRepo" placeholder="소유자/저장소"></label>
+      <label>GitHub 토큰<input type="password" autocomplete="off" id="buildToken"></label>
+      <label>버튼 동작 검사 · 최대 6단계<textarea id="buildSteps" rows="2" placeholder="시작 → 첫 문제"></textarea></label>
+      <div id="buildEnv"></div>
+      <div class="cloudActions">${built?`<a href="/mudex-build.yml" target="_blank" rel="noreferrer">워크플로 보기</a>
+      <button id="buildSpace" class="solid" ${account.usage.activeUntil||!account.usage.remaining?"disabled":""}>격리 실행</button>`:""}
+      <button id="checkSpace" ${locked}>두 화면 검사</button></div>
+      <div id="checkSpaceResult" role="status"></div></details>`}
+      <a id="runnerHistory" ${built&&p.environment?.repo?`href="https://github.com/${esc(p.environment.repo)}/actions"`:"hidden"} target="_blank" rel="noreferrer">Actions 기록 ↗</a>
+      ${p.error?`<p class="attention">${esc(p.error)}</p>`:""}
       <hr><h3>24시간 링크 공유</h3>
       <p>${p.preview?new Date(p.until).toLocaleString("ko-KR")+"까지 · ":""}주소를 아는 사람은 누구나 볼 수 있습니다.</p>
       <div class="cloudActions">${p.preview?link("previewLink",p.preview)+'<button id="revokePreview">링크 닫기</button>':'<button id="makePreview" '+locked+'>공유 링크 만들기</button>'}</div>
@@ -242,21 +249,46 @@ export function setupSpace({state,saveProject,esc,icon}){
       if(!confirm("실행을 중지할까요? 이미 사용한 실행 횟수와 Actions 시간은 복구되지 않습니다."))return;
       await request("cancel",{id,rev,runId:p.run?.id});await refresh(id);
     });
+    const editor=!p.building&&environmentEditor({
+      root:$("#buildEnv"),repo:$("#buildRepo"),credential:$("#buildToken"),field:$("#buildSteps"),
+      connected,paths:()=>p.paths,record:p,action,
+      persist:async config=>{
+        const {project}=await request("environment",{id,rev,...config});
+        $(".projectEnv summary").textContent="실행 환경 · "+(project.environment?.repo||"검사 설정");
+        const link=$("#runnerHistory");
+        link.hidden=!project.environment?.repo;
+        if(!link.hidden)link.href="https://github.com/"+project.environment.repo+"/actions";
+        else link.removeAttribute("href");
+        return project.environmentVersion;
+      }
+    });
+    action("#checkSpace",async()=>{
+      const steps=parseSteps($("#buildSteps").value);
+      const result=$("#checkSpaceResult");
+      result.textContent="PC와 모바일 검사 중…";
+      try{
+        const {files}=await request("inspect",{id,rev});
+        const report=await checkDocument(await privateDocument(files),steps,{strict:true});
+        result.textContent=report.screens.map(s=>s.width+"px · "+(s.ok?"통과":s.errors.slice(0,2).join(" · "))).join("\n");
+      }catch(e){result.textContent="검사 중단";throw e;}
+    });
     action("#buildSpace",async()=>{
-      const started=await launch({id,rev},$("#buildRepo").value,$("#buildToken").value);
+      const started=await launch({id,rev,environment:editor.forBuild()},$("#buildToken").value);
       if(started)await refresh(id);
     });
     if(p.building)timer=setTimeout(()=>{if(dialog.open&&!busy)$("#reloadSpace")?.click();},8000);
   }
-  async function launch(target,name,credential){
+  async function launch(target,credential){
     const check=!!target.key;
-    const client=await buildClient(name,credential.trim()||token);
+    const env=target.environment,repo=env.repo;
+    const token=credential.trim()||credentials.get(repo.toLowerCase());
+    const client=await buildClient(repo,token);
     if(!client.exists){
-      if(!confirm(client.repo+"의 "+client.branch+" 브랜치에 .github/workflows/mudex-run-v2.yml 파일을 새 커밋으로 추가할까요? 기존 워크플로가 실행될 수 있습니다."))return;
+      if(!confirm(client.repo+"의 "+client.branch+" 브랜치에 .github/workflows/mudex-run-v3.yml 파일을 새 커밋으로 추가할까요? 기존 워크플로가 실행될 수 있습니다."))return;
       await client.install();
     }
-    repo=client.repo;token=credential.trim()||token;
-    if(!confirm(repo+" Actions에 v"+target.rev+" 소스를 전달해 격리 실행할까요? test 스크립트가 있으면 실행 후 빌드합니다. 실행 한도 1회를 사용하며 GitHub 비용이 발생할 수 있습니다."))return;
+    credentials.set(repo.toLowerCase(),token);
+    if(!confirm((env.cache?"잠금 파일로 npm ci를 실행할 때 패키지 다운로드를 GitHub에 캐시합니다.\n":"")+repo+" Actions에 v"+target.rev+" 소스를 전달해 격리 실행할까요? test 스크립트가 있으면 실행 후 빌드합니다. 실행 한도 1회를 사용하며 GitHub 비용이 발생할 수 있습니다."))return;
     const ticket=secret();
     const result=await request(check?"checkBuild":"build",{...target,ticketHash:await digest("Bearer "+ticket)});
     try{await client.dispatch(result.endpoint,ticket);}
@@ -271,7 +303,7 @@ export function setupSpace({state,saveProject,esc,icon}){
   return {
     get name(){return key&&identity===settings.code?account?.name:null;},
     request,launch,
-    get runner(){return {repo,connected:!!token};},
+    connected,
     open(){document.querySelector("#openSpace").click();}
   };
 }

@@ -1,8 +1,9 @@
+import {validSteps} from "../public/environment.js";
 import {repairPlan} from "../public/repair-plan.js";
 import {DEFAULT_MODEL} from "../public/models.js";
 import {snapshot,asAssets} from "../public/snapshot.js";
 import {changesOf,mergeFiles} from "../public/versions.js";
-import {reserve,finish,usage,runView} from "./runs.js";
+import {reserve,saveEnvironment,finish,usage,runView} from "./runs.js";
 
 const reply=(data,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
 const fail=(status,error)=>reply({error},status);
@@ -13,9 +14,6 @@ function publicTrial(p){
   if(!p)return null;
   const {key,selected,report,scenario}=p;
   return {key,selected,report,scenario,run:runView(p)};
-}
-function validSteps(steps){
-  return Array.isArray(steps)&&steps.length<=6&&steps.every(s=>[s?.button,s?.expect].every(v=>typeof v==="string"&&v.trim()&&v.length<=90));
 }
 function validReport(r){
   const text=v=>typeof v==="string"&&v.length<=400;
@@ -65,7 +63,7 @@ export class Trials {
       if(!files.length||files.length!==a.paths.length)return fail(400,"수정할 관련 파일을 선택하세요.");
       return v.tasks.handle({action:"taskSubmit",id:a.child,parent:a.id,title:"검사 수정 · "+JSON.parse(row.card).title,
         input:{model:DEFAULT_MODEL,files,prompt:plan.prompt}},headers,
-        {inputs:bundle.files,scenario:plan.scenario,stage:plan.stage,key:bundle.key});
+        {inputs:bundle.files,environment:old.environment,scenario:plan.scenario,stage:plan.stage,key:bundle.key});
     }
     return v.store.transactionSync(()=>this.commit(a,headers,bundle));
   }
@@ -77,6 +75,13 @@ export class Trials {
     const old=JSON.parse(v.rows("SELECT data FROM trials WHERE task=?",a.id)[0]?.data||"null");
     const result=p=>reply({trial:publicTrial(p),usage:usage(owner),repairedBy:card.repairedBy});
     if(a.action==="checkStatus")return result(old);
+    if(a.action==="checkEnvironment"){
+      const source=JSON.parse(row.source);
+      const problem=saveEnvironment(source,a,active(old));
+      if(problem)return fail(...problem);
+      v.sql.exec("UPDATE work SET source=? WHERE id=?",JSON.stringify(source),a.id);
+      return reply({version:source.environmentVersion});
+    }
     if(a.action==="checkBuild"){
       if(active(old))return fail(409,"이 작업의 실행이 이미 진행 중입니다.");
       const files=asAssets(bundle.files);
@@ -85,8 +90,12 @@ export class Trials {
       if(!validSteps(scenario))return fail(400,"검사할 동작을 확인하세요.");
       const p={id:this.nonce(),task:a.id,key:bundle.key,scenario:scenario.map(({button,expect})=>({button,expect})),rev:card.version,selected:bundle.selected,paths:files.map(f=>f.path)};
       const end=Math.min(row.expires,Number(headers.get("X-Ends"))||Infinity);
-      const problem=reserve(owner,p,a.ticketHash,this.nonce(),end);
+      const source=JSON.parse(row.source);
+      const env=a.environment??source.environment;
+      const problem=reserve(owner,p,a.ticketHash,this.nonce(),end,env);
       if(problem)return fail(...problem);
+      p.cacheScope=source.cacheScope||old?.cacheScope||this.nonce();
+      p.environment=env;
       if(old)v.sql.exec("DELETE FROM parts WHERE project=?",old.id);
       v.put(p.id,"source",files);this.save(p);v.set(owner);
       return reply({trial:publicTrial(p),usage:usage(owner),endpoint:"https://mudex.mumuworld.com/build-agent/"+headers.get("X-Bucket")+"/"+p.id});

@@ -202,7 +202,7 @@ async function main() {
       if(req.method()==="OPTIONS")return route.fulfill({status:204});
       if(req.url().endsWith("/org/runner"))return route.fulfill({json:{private:true,default_branch:"main"}});
       if(req.method()==="GET")return route.fulfill({status:404});
-      assert(req.url().includes("mudex-run-v2.yml"));
+      assert(req.url().includes("mudex-run-v3.yml"));
       if(req.method()==="POST"){
         const {endpoint,ticket}=req.postDataJSON().inputs;
         agent=data=>spaceRequest(new Request(endpoint,{method:data?"POST":"GET",headers:{Authorization:"Bearer "+ticket},body:data&&JSON.stringify(data)}),env);
@@ -217,6 +217,12 @@ async function main() {
     assert(await page.isDisabled("#privateSpace"));
     await page.fill("#buildRepo","org/runner");
     await page.fill("#buildToken","example-only");
+    await page.fill("#buildSteps","Go -> Done");
+    await page.selectOption("#buildEnv select","install");
+    await page.click("#buildEnvSave");
+    await page.getByText("환경 저장됨",{exact:true}).waitFor();
+    assert(!JSON.stringify(await page.evaluate(()=>({...localStorage}))).includes("example-only"));
+    await page.screenshot({path:path.join(require("os").tmpdir(),"mudex-environment.png")});
     await page.click("#buildSpace");
     await page.waitForSelector("#cancelBuild",{timeout:4000});
     assert.equal((await agent()).status,200);
@@ -234,7 +240,7 @@ async function main() {
     await agent();
     await agent({stage:"test"});
     await agent({stage:"build",tests:"passed"});
-    assert.equal((await agent({files:[{path:"index.html",data:btoa('<h1>Private build</h1>')}]})).status,200);
+    assert.equal((await agent({files:[{path:"index.html",data:btoa('<h1>Private build</h1><button onclick="this.textContent=String.fromCharCode(68,111,110,101)">Go</button>')}]})).status,200);
     await second.click("#maxBtn");
     await second.click("#showSide");await second.click("#openSpace");await second.click(labButton);
     await second.getByText("실행 완료",{exact:true}).waitFor();
@@ -242,6 +248,16 @@ async function main() {
     assert.equal(await second.locator("#previewLink").count(),0);
     assert(await second.locator(".spacePanel .cloudBody").evaluate(el=>el.scrollWidth<=el.clientWidth));
     await second.screenshot({path:path.join(require("os").tmpdir(),"mudex-executed.png")});
+    await second.click(".projectEnv summary");
+    assert.equal(await second.inputValue("#buildRepo"),"org/runner");
+    assert.equal(await second.inputValue("#buildToken"),"");
+    assert.equal(await second.inputValue("#buildEnv select"),"install");
+    assert.equal(await second.inputValue("#buildSteps"),"Go → Done");
+    await second.locator("#buildEnv").scrollIntoViewIfNeeded();
+    assert(await second.locator(".spacePanel .cloudBody").evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await second.screenshot({path:path.join(require("os").tmpdir(),"mudex-environment-phone.png")});
+    await second.click("#checkSpace");
+    await second.getByText(/390px · 통과/).waitFor();
     await second.click("#privateSpace");
     await second.frameLocator("#privateFrame").getByText("Private build").waitFor();
     await page.click("#closeSpace");
@@ -252,6 +268,10 @@ async function main() {
     await [...jobs.values()][2].alarm();
     await page.click("#openCloud");await page.locator("[data-task]").first().click();
     await page.waitForSelector("#testSelection");
+    assert.equal(await page.inputValue("#trialRepo"),"");
+    await page.fill("#trialRepo","org/runner");
+    await page.click("#trialEnvSave");
+    await page.getByText("환경 저장됨",{exact:true}).waitFor();
     const previous=agent;
     await page.click("#testSelection");
     await page.waitForSelector("#stopTrial");
@@ -322,6 +342,9 @@ async function main() {
     await page.locator("[data-task]").filter({hasText:"Failed test"}).first().click();
     await page.waitForSelector("#testSelection");
     await page.click("#trialFlow summary");await page.fill("#trialSteps","Play -> Done");
+    assert.equal(await page.inputValue("#trialRepo"),"");
+    await page.fill("#trialRepo","org/runner");
+    await page.selectOption("#trialEnv select","install");
     const failTest=async()=>{
       await page.click("#testSelection");
       await page.waitForSelector("#stopTrial");
@@ -341,6 +364,8 @@ async function main() {
     await finishNext();
     await page.getByText("재빌드 및 재검사",{exact:true}).waitFor();
     assert.equal(agent,failedRun);
+    assert.equal(await page.inputValue("#trialRepo"),"org/runner");
+    assert.equal(await page.inputValue("#trialEnv select"),"install");
     assert.equal(await page.inputValue("#trialSteps"),"Play → Done");
     await failTest();
     assert.match(await page.innerText("#repairPanel"),/자동 수정을 종료/);

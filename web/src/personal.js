@@ -53,7 +53,7 @@ export class PersonalTasks {
       const version=Number.isSafeInteger(a.version)&&a.version>0?a.version:1;
       const card={id,at:now,expires,version,state:"done",copy:true,model:"검사 사본",title:String(a.title||"프로젝트").slice(0,68)};
       const files=a.files.map(({path,content})=>({path,content}));
-      this.sql.exec("INSERT INTO work VALUES (?,?,?,?)",id,expires,JSON.stringify(card),JSON.stringify({base:files,inputs:files}));
+      this.sql.exec("INSERT INTO work VALUES (?,?,?,?)",id,expires,JSON.stringify(card),JSON.stringify({base:files,inputs:files,cacheScope:crypto.randomUUID()}));
       await this.schedule();
       return reply({task:card});
     }
@@ -85,7 +85,8 @@ export class PersonalTasks {
         title:String(a.title||input.prompt).slice(0,68),parent:parent?.id,version:(parent?.version||0)+1,
         priorCost:parent?(parent.priorCost||0)+(parent.cost||0):0};
       inheritPull(card,parent);
-      const source=card.review?null:{meta,inputs:repair?.inputs||input.files,base:prior?.base||input.files};
+      const source=card.review?null:{meta,cacheScope:prior?.cacheScope||crypto.randomUUID(),
+        environment:repair?.environment??prior?.environment,inputs:repair?.inputs||input.files,base:prior?.base||input.files};
       if(repair){
         if(!parent||parent.review||parent.repairedBy||parent.repair)return fail(409,"이미 1회 수정을 사용했습니다. 작업 기록을 확인하세요.");
         card.repair=true;

@@ -285,3 +285,16 @@ body[data-studio=video] #openSpace {display:none}
 
 .cloudBody[inert] button,.cloudBody[inert] input {opacity:.5}
 .cloudPanel:has(.cloudBody[inert]) {cursor:progress}
+
+.cloudPanel .projectEnv {margin:18px 0;border-block:1px solid var(--line);padding:14px 0}
+.projectEnv summary {cursor:pointer;font-weight:600;overflow-wrap:anywhere}
+.projectEnv #buildSteps {min-height:70px;margin:6px 0}
+.envEditor {margin-block:12px;font-size:13px}
+.envEditor [hidden],.projectEnv [hidden] {display:none}
+.envEditor small {display:block;font-size:12px;margin-top:6px}
+.envCache,.envBar {display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.envCache input {accent-color:var(--mint)}
+.envBar {margin-top:12px}
+.envBar span {margin-right:auto;color:var(--sub)}
+.envBar button {padding:7px 11px}
+#checkSpaceResult {white-space:pre-line;line-height:1.65;margin-top:8px}

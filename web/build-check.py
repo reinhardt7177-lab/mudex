@@ -2,11 +2,22 @@
 from pathlib import Path
 import textwrap, os, json, tempfile, base64, subprocess, shutil
 job = (Path(__file__).parent/"public/mudex-build.yml").read_text()
-script = textwrap.dedent(job.split("python3 - <<'PY'\n")[1].split("# Start job")[0])
+script = textwrap.dedent(job.split("<<'PY'\n")[1].split("# Start job")[0])
 os.environ.update(ENDPOINT="https://mudex.mumuworld.com/build-agent/"+"a"*64+"/"+"b"*48,TICKET="c"*64)
 exec(compile(script,"build-step","exec"))
 def fileset(files):
     return [{"path":p,"data":base64.b64encode(s.encode()).decode()} for p,s in files.items()]
+
+lock={"packages":{"":{},"node_modules/demo":{"integrity":"sha512-test","resolved":"https://registry.npmjs.org/demo/-/demo-1.tgz"}}}
+fixture={"cacheScope":"project-one","install":"ci","files":fileset({"package.json":"{}","package-lock.json":json.dumps(lock)})}
+cache_id=cache_key(fixture,"node-A")
+assert cache_id and cache_key({**fixture,"files":fixture["files"]+fileset({"src.js":"updated"})},"node-A")==cache_id
+assert cache_key(fixture,"node-B")!=cache_id
+assert cache_key({**fixture,"cacheScope":"project-two"},"node-A")!=cache_id
+assert cache_key({**fixture,"install":"install"},"node-A")==""
+assert cache_key({**fixture,"files":fileset({"package.json":"{}","package-lock.json":json.dumps({**lock,"version":"2"})})},"node-A")!=cache_id
+assert cache_key({**fixture,"files":fileset({"package.json":"{}"})},"node-A")==""
+print("Cache key follows scope, lockfile, toolchain and install method",flush=True)
 
 def containers():
     return subprocess.check_output(["docker","ps","-aq","--filter","name=mudex-job-"]).strip()
@@ -52,6 +63,15 @@ fs.writeFileSync("index.html","TEST CHANGED SOURCE");
     events.clear()
     with tempfile.TemporaryDirectory() as tmp:
         result=build(Path(tmp),fileset(files),report)
+        if name=="vite":
+            files["package-lock.json"]=(Path(tmp)/"package-lock.json").read_text()
+            with tempfile.TemporaryDirectory() as cache:
+                for attempt in range(2):
+                    events.clear()
+                    with tempfile.TemporaryDirectory() as repeat:
+                        build(Path(repeat),fileset(files),report,"ci",Path(cache))
+                        assert any((Path(cache)/"_cacache/content-v2").rglob("*"))
+                print("Clean installs with shared download cache passed",flush=True)
         expected="passed" if name=="vite" else "skipped"
         assert [e for e in events if e.get("stage")=="build"]==[{"stage":"build","tests":expected}]
         assert not containers()

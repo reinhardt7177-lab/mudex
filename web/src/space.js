@@ -1,4 +1,4 @@
-import {usage,reserve,finish,runView,advance} from "./runs.js";
+import {usage,reserve,saveEnvironment,finish,runView,advance} from "./runs.js";
 import {Trials} from "./trials.js";
 import {PersonalTasks} from "./personal.js";
 import {DEFAULT_MODEL} from "../public/models.js";
@@ -151,7 +151,12 @@ export class WorkspaceVault {
     const owner=this.get("owner");
     if(!p.run)return fail(409,"기존 빌드입니다. 새 실행 환경으로 다시 시작하세요.");
     const stopping=p.run.state==="stopping";
-    if(input?.heartbeat===true)return json({stop:stopping});
+    if(input?.heartbeat===true){
+      if(p.run.stage==="install"&&p.run.cache==="pending"&&["hit","miss","off"].includes(input.cache)){
+        p.run.cache=input.cache;save();
+      }
+      return json({stop:stopping});
+    }
     if(input?.error===true){
       finish(owner,p,stopping?"cancelled":"failed");
     }else if(stopping){
@@ -159,7 +164,8 @@ export class WorkspaceVault {
     }else if(!input||input.stage){
       if(!advance(p.run,input))return fail(409,"실행 순서가 맞지 않습니다.");
       save();
-      return json(input?{ok:true}:{files:this.files(p.id,"source")});
+      return json(input?{ok:true}:{files:this.files(p.id,"source"),install:p.run.install,
+        cacheScope:p.run.cache==="pending"?p.cacheScope||p.id:undefined});
     }else{
       if(p.run.stage!=="build")return fail(409,"테스트 결과를 먼저 확인하세요.");
       if(!validate(input.files,true)||!input.files.some(f=>f.path==="index.html"))return fail(400,"빌드 출력 파일이 올바르지 않습니다.");
@@ -174,7 +180,7 @@ export class WorkspaceVault {
   account(bucket,a,end){
     const owner=this.get("owner");
     const link=t=>host+"/out/"+bucket+"/"+t+"/";
-    const view=p=>({id:p.id,name:p.name,rev:p.rev,updated:p.updated,paths:p.paths,built:p.built===p.rev,
+    const view=p=>({id:p.id,name:p.name,environment:p.environment,environmentVersion:p.environmentVersion||0,rev:p.rev,updated:p.updated,paths:p.paths,built:p.built===p.rev,
       run:runView(p),building:!!p.ticketHash&&p.deadline>Date.now(),error:p.ticketHash&&p.deadline<=Date.now()?"빌드 시간이 초과됐습니다.":p.error,
       preview:p.temp&&Date.now()<p.until?link(p.temp):null,until:p.until,url:p.live?link(p.live):null,published:p.published});
     const name=String(a.name||"").trim().slice(0,60);
@@ -211,10 +217,13 @@ export class WorkspaceVault {
       if(!name||!validate(a.files))return fail(400,"지원하는 파일을 1~160개 선택하세요.");
       this.put(p.id,"source",a.files);
       this.put(p.id,"preview",[]);
-      p={id:p.id,name,rev:p.rev+1,updated:Date.now(),paths:a.files.map(f=>f.path),live:p.live,published:p.published};
+      p={id:p.id,name,environment:p.environment,environmentVersion:p.environmentVersion,rev:p.rev+1,updated:Date.now(),paths:a.files.map(f=>f.path),live:p.live,published:p.published};
+    }else if(a.action==="environment"){
+      const problem=saveEnvironment(p,a,p.ticketHash&&p.deadline>Date.now());
+      if(problem)return fail(...problem);
     }else if(a.action==="build"){
       if(this.projects().some(x=>x.ticketHash&&x.deadline>Date.now()))return fail(409,"이미 실행 중인 프로젝트가 있습니다.");
-      const problem=reserve(owner,p,a.ticketHash,nonce(),end);
+      const problem=reserve(owner,p,a.ticketHash,nonce(),end,a.environment??p.environment);
       if(problem)return fail(...problem);
       this.set(owner);this.set(p);
       return json({project:view(p),endpoint:app+"/build-agent/"+bucket+"/"+p.id});

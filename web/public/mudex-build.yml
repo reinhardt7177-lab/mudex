@@ -14,14 +14,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
-      - name: Build static application
+      - name: Prepare isolated environment
+        id: prepare
         env:
           ENDPOINT: ${{ inputs.endpoint }}
           TICKET: ${{ inputs.ticket }}
         shell: bash
         run: |
-          python3 - <<'PY'
-          import base64, json, os, pathlib, re, subprocess, tempfile, time, urllib.request, uuid
+          cat > "$RUNNER_TEMP/mudex.py" <<'PY'
+          import base64, hashlib, json, os, pathlib, re, subprocess, tempfile, time, urllib.request, uuid
           Path = pathlib.Path
           endpoint, ticket = os.environ["ENDPOINT"], os.environ["TICKET"]
           assert re.fullmatch(r"https://mudex\.mumuworld\.com/build-agent/[a-f0-9]{64}/[a-f0-9]{48}", endpoint)
@@ -34,7 +35,20 @@ jobs:
               req = urllib.request.Request(endpoint, data, {"Authorization":"Bearer "+ticket, "Content-Type":"application/json"})
               with urllib.request.build_opener(NoRedirect()).open(req, timeout=45) as res:
                   return json.load(res)
-          def isolated(root, command, timeout, report, install=False, readonly=False):
+          image = "node:22-bookworm-slim"
+          def cache_key(source, tool):
+              if not source.get("cacheScope") or source.get("install")!="ci": return ""
+              manifest = {f["path"]:f["data"] for f in source["files"] if f["path"] in ("package-lock.json","package.json")}
+              if len(manifest)!=2: return ""
+              lock = json.loads(base64.b64decode(manifest["package-lock.json"]))
+              packages = lock.get("packages",{})
+              if not packages: return ""
+              for path, info in packages.items():
+                  if path and (not info.get("integrity") or not re.fullmatch(r"https://registry\.npmjs\.org/[\w@./%+-]+",info.get("resolved",""))):
+                      return ""
+              data = ["v3", source["cacheScope"], tool, source["install"], manifest]
+              return "mudex-npm-"+hashlib.sha256(json.dumps(data,sort_keys=True).encode()).hexdigest()
+          def isolated(root, command, timeout, report, install=False, readonly=False, cache=None):
               name = "mudex-job-" + uuid.uuid4().hex
               args = ["docker","run","--rm","--name",name,"--user",str(os.getuid())+":"+str(os.getgid()),
                       "--cap-drop=ALL","--security-opt=no-new-privileges","--pids-limit=300","--memory=4g","--memory-swap=4g","--cpus=2",
@@ -42,7 +56,10 @@ jobs:
                       "-e","NEXT_TELEMETRY_DISABLED=1","-e","CI=1","-v",str(root)+":/app"+(":ro" if readonly else ""),"-w","/app"]
               if not install:
                   args.append("--network=none")
-              args += ["node:22-bookworm-slim"] + command
+              if install and cache:
+                  cache.mkdir(exist_ok=True)
+                  args += ["-v",str(cache)+":/npm-cache","-e","npm_config_cache=/npm-cache"]
+              args += [image] + command
               deadline = time.monotonic()+timeout
               # Untrusted stdout is never interpreted as runner commands or sent to the vault.
               process = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -68,7 +85,7 @@ jobs:
                       process.wait(timeout=10)
                   if process.returncode:
                       subprocess.run(["docker","rm","-fv",name],timeout=15,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-          def build(root, files, report):
+          def build(root, files, report, mode=None, cache=None):
               for f in files:
                   target = root / f["path"]
                   if not target.resolve().is_relative_to(root) or any(p.startswith(".") for p in Path(f["path"]).parts):
@@ -94,9 +111,12 @@ jobs:
                   (root/"next.config.mjs").write_text(config)
               elif "vite" not in dependencies:
                   raise ValueError("Expected Vite or Next.js")
-              install = "ci" if (root/"package-lock.json").exists() else "install"
+              install = mode or ("ci" if (root/"package-lock.json").exists() else "install")
+              if install not in ("ci","install"): raise ValueError("Invalid install method")
               print("Installing dependencies",flush=True)
-              isolated(root,["npm",install,"--ignore-scripts","--no-audit","--no-fund"],200,report,install=True)
+              cmd = ["npm",install,"--ignore-scripts","--no-audit","--no-fund"]
+              if cache: cmd.append("--prefer-offline")
+              isolated(root,cmd,200,report,install=True,cache=cache)
               tests = "skipped"
               if package.get("scripts",{}).get("test"):
                   report({"stage":"test"})
@@ -119,12 +139,48 @@ jobs:
               if not any(f["path"]=="index.html" for f in result): raise ValueError("Missing index.html")
               return result
           # Start job
-          source = transfer()
+          work = Path(os.environ["RUNNER_TEMP"])
+          data = work/"mudex-source.json"
           try:
-              with tempfile.TemporaryDirectory() as tmp:
-                  files = build(Path(tmp),source["files"],transfer)
-              transfer({"files":files})
+              if not data.exists():
+                  source = transfer()
+                  subprocess.run(["docker","pull",image],check=True,timeout=120)
+                  # Run the exact image whose content ID keyed the cache, including Node and npm.
+                  source["image"] = subprocess.check_output(["docker","image","inspect",image,"--format","{{.Id}}"],text=True).strip()
+                  key = cache_key(source, source["image"])
+                  data.write_text(json.dumps(source))
+                  with open(os.environ["GITHUB_OUTPUT"],"a") as out:
+                      print("cache="+key,file=out)
+              else:
+                  source = json.loads(data.read_text())
+                  data.unlink()
+                  image = source["image"]
+                  cache = work/"mudex-npm" if os.environ.get("CACHE_KEY") else None
+                  status = ("hit" if os.environ.get("HIT")=="true" else "miss") if cache else "off"
+                  if transfer({"heartbeat":True,"cache":status}).get("stop"): raise InterruptedError()
+                  with tempfile.TemporaryDirectory() as tmp:
+                      files = build(Path(tmp),source["files"],transfer,source.get("install"),cache)
+                  transfer({"files":files})
           except Exception:
               transfer({"error":True})
               raise
           PY
+          python3 "$RUNNER_TEMP/mudex.py"
+      - name: Reuse npm downloads for this project and lockfile
+        if: steps.prepare.outputs.cache != ''
+        id: npm
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/mudex-npm/_cacache
+          key: ${{ steps.prepare.outputs.cache }}
+      - name: Build static application
+        env:
+          ENDPOINT: ${{ inputs.endpoint }}
+          TICKET: ${{ inputs.ticket }}
+          CACHE_KEY: ${{ steps.prepare.outputs.cache }}
+          HIT: ${{ steps.npm.outputs.cache-hit }}
+        shell: bash
+        run: python3 "$RUNNER_TEMP/mudex.py"
+      - name: Remove temporary input
+        if: always()
+        run: rm -f "$RUNNER_TEMP/mudex-source.json" "$RUNNER_TEMP/mudex.py"

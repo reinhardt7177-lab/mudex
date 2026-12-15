@@ -1,3 +1,4 @@
+import {installMode,validEnvironment} from "../public/environment.js";
 // All calls run inside the vault transaction. Reservations survive a project deletion.
 const windowMs=86400000, maxRuns=10;
 const recent=owner=>(owner.runs||[]).filter(r=>r.at>Date.now()-windowMs);
@@ -11,10 +12,21 @@ export function runView(p){
   if(p.ticketHash&&p.deadline<=Date.now()&&p.run)return {...p.run,state:"expired",ended:p.deadline};
   return p.run;
 }
-export function reserve(owner,p,hash,runId,end){
+export function saveEnvironment(record,request,active){
+  if(active)return [409,"실행이 끝난 후 환경을 변경하세요."];
+  if(request.version!==(record.environmentVersion||0))return [409,"다른 기기에서 환경을 변경했습니다. 다시 열어 주세요."];
+  if(request.environment!==null&&!validEnvironment(request.environment))return [400,"저장소, 설치 방식, 검사 동작을 확인하세요."];
+  record.environment=request.environment;
+  record.environmentVersion=request.version+1;
+}
+export function reserve(owner,p,hash,runId,end,environment){
   const now=Date.now();
   if(owner.slot?.until>now)return [409,"이미 실행 중인 프로젝트가 있습니다."];
   if(!p.paths.includes("package.json")||typeof hash!=="string"||!/^[a-f0-9]{64}$/.test(hash))return [400,"실행 설정을 확인하세요."];
+  if(environment!=null&&!validEnvironment(environment))return [400,"실행 환경을 확인하세요."];
+  let install;
+  try{install=installMode(environment?.install||"auto",p.paths);}catch(e){return [400,e.message];}
+  const cache=install==="ci"&&environment?.cache?"pending":"off";
   const runs=recent(owner);
   if(runs.length>=maxRuns)return [429,"최근 24시간의 실행 한도를 모두 사용했습니다."];
   if(runs.some(r=>r.hash===hash))return [409,"이미 사용한 실행 권한입니다."];
@@ -23,7 +35,7 @@ export function reserve(owner,p,hash,runId,end){
   owner.runs=[...runs,{at:now,hash}];
   owner.slot={id:runId,until};
   p.ticketHash=hash;p.deadline=until;
-  p.run={id:runId,started:now,stage:"queued",state:"running",rev:p.rev};
+  p.run={install,cache,id:runId,started:now,stage:"queued",state:"running",rev:p.rev};
   delete p.error;
 }
 export function finish(owner,p,state){

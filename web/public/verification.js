@@ -1,3 +1,5 @@
+import {environmentEditor} from "./environment-ui.js";
+import {parseSteps as parse,stepText,runSettings} from "./environment.js";
 import {snapshot,asAssets} from "./snapshot.js";
 import {checkDocument,mountPreview,privateDocument} from "./preview.js";
 import {repairPlan,testFile} from "./repair-plan.js";
@@ -15,15 +17,6 @@ function progress(run){
   const before=run.stage==="build"?"설치 완료 · 테스트 "+(run.tests==="skipped"?"생략":"통과")+" · ":run.stage==="test"?"설치 완료 · ":"";
   const after=run.stage==="test"?" · 빌드 미실행":run.stage==="install"?" · 테스트와 빌드 미실행":"";
   return before+stages[run.stage]+" "+label[run.state]+after;
-}
-function parse(text){
-  const steps=text.split("\n").filter(s=>s.trim()).map(line=>{
-    const [button,expect,rest]=line.split(/→|->/).map(v=>v.trim());
-    if(rest!==undefined||!button||!expect||button.length>90||expect.length>90)throw Error("버튼과 결과 문구를 90자 이내로 입력하세요. 예) 시작 → 첫 문제");
-    return {button,expect};
-  });
-  if(steps.length>6)throw Error("버튼 검사는 최대 6단계입니다.");
-  return steps;
 }
 async function showScreen(root,html,width,scenario,caption){
   const dialog=document.createElement("dialog");
@@ -100,21 +93,23 @@ export async function setupVerification({root,item,source,current,changes,select
       <small>버튼 → 클릭 후 새로 보일 문구를 한 줄씩 최대 6개 입력하세요.</small>
     </details>
     <div id="trialRunner" hidden><label>비공개 실행 저장소<input id="trialRepo" placeholder="소유자/저장소"></label>
-      <label>GitHub 토큰<input id="trialToken" type="password" autocomplete="off"></label><small id="trialQuota"></small></div>
+      <label>GitHub 토큰<input id="trialToken" type="password" autocomplete="off"></label><small id="trialQuota"></small></div><div id="trialEnv" hidden></div>
     <div id="repairPanel" hidden></div>
     <div id="trialInfo" role="status"></div>
     <div class="verifyButtons"><button id="trialFix" hidden>수정 요청 작성</button><button id="stopTrial" hidden>실행 중지</button>
       <button id="pollTrial" hidden>상태 확인</button><button class="solid" id="testSelection" disabled>실행 및 검사</button></div>`;
   const field=$("#trialSteps"),info=$("#trialInfo"),start=$("#testSelection");
-  if(personal){
-    $("#trialRepo").value=space.runner.repo;
-    $("#trialToken").placeholder=space.runner.connected?"이 탭에서 연결됨":"github_pat_…";
-  }
   try{await sync();}catch(e){$("#trialState").textContent="조회 실패";throw e;}
   if(!active())return;
   if(trial)picks.forEach((b,i)=>b.checked=trial.selected.includes(changes[i].path));
   await load();
-  field.value=(trial?.report?.scenario||trial?.scenario||source.repair?.scenario||[]).map(s=>s.button+" → "+s.expect).join("\n");
+  const editor=personal&&environmentEditor({
+    root:$("#trialEnv"),repo:$("#trialRepo"),credential:$("#trialToken"),field,
+    connected:space.connected,paths:()=>bundle.files.map(f=>f.path),record:source,action,
+    persist:async config=>(await request("Environment",{id,...config})).version
+  });
+  field.value=stepText(trial?.report?.scenario||trial?.scenario||source.repair?.scenario||source.environment?.scenario);
+  if(field.value)$("#trialFlow").open=true;
   stale=!!trial&&trial.key!==bundle.key;
   function paintRepair(){
     const panel=$("#repairPanel");
@@ -171,9 +166,12 @@ export async function setupVerification({root,item,source,current,changes,select
     state.classList.toggle("warn",!!failure||stale||run?.state==="failed");
     $("#trialFiles summary").textContent="v"+rev+" · "+bundle.files.length+"개 파일 · "+bundle.key.slice(0,8);
     $("#trialFiles div").textContent=bundle.files.map(f=>f.path).join("\n");
-    $("#trialRunner").hidden=!personal||!needs||pending;
+    $("#trialRunner").hidden=!personal||!building||pending;
+    $("#trialQuota").hidden=!needs;
+    $("#trialEnv").hidden=!personal||pending;
+    if(editor)editor.show();
     $("#trialQuota").textContent=usage?"24시간 한도 "+usage.remaining+" / "+usage.limit+"회 남음 · 실행 시 1회 사용 · GitHub 비용 발생 가능":"";
-    $("#trialBody").innerHTML=`<small>${building?progress(run):"정적 HTML · npm 테스트와 빌드 생략"}</small>`;
+    $("#trialBody").innerHTML=`<small>${building?progress(run)+(run?.install?" · "+esc(runSettings(run)):""):"정적 HTML · npm 테스트와 빌드 생략"}</small>`;
     if(report){
       const stamp=new Date(report.at).toLocaleString("ko-KR");
       $("#trialBody").insertAdjacentHTML("beforeend",`<div class="trialScreens">${report.screens.map(s=>`<button data-screen="${s.width}" data-ok="${!s.errors.length}" title="${esc(stamp)}">
@@ -209,7 +207,9 @@ export async function setupVerification({root,item,source,current,changes,select
   const controls=[...picks,field];
   function lockReplay(){
     const locked=source.repair&&!trial?.report&&(!trial||running(trial.run)||used(trial.run));
-    controls.forEach(b=>b.disabled=!!locked);
+    controls.forEach(b=>b.disabled=!!locked||running(trial?.run));
+    $("#trialEnv").inert=!!locked;
+    $("#trialRepo").readOnly=!!locked&&!!source.environment?.repo;
   }
   async function guarded(fn){
     controls.forEach(b=>b.disabled=true);
@@ -243,7 +243,7 @@ export async function setupVerification({root,item,source,current,changes,select
     if(building&&!used(trial?.key===bundle.key?trial.run:null)){
       const unsupported=bundle.files.filter(f=>!sourcePath(f.path));
       if(unsupported.length)throw Error("빌드에 사용할 수 없는 파일 · "+unsupported.map(f=>f.path).join(", "));
-      const result=await space.launch({...target(),scenario},$("#trialRepo").value,$("#trialToken").value);
+      const result=await space.launch({...target(),scenario,environment:editor.forBuild()},$("#trialToken").value);
       if(!result)return;
       ({trial,usage}=result);
       $("#trialToken").value="";$("#trialToken").placeholder="이 탭에서 연결됨";
