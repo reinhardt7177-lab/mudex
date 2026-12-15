@@ -23,6 +23,7 @@ jobs:
       - name: Cloud jobs and GitHub integration
         run: |
           node web/space-check.mjs
+          node web/server-check.mjs
           node web/personal-check.mjs
           node web/cloud-check.mjs
           node web/versions-check.mjs
@@ -56,4 +57,5 @@ jobs:
       - name: Isolated React and Next.js install, test, build, private preview and cleanup
         run: |
           npm install --prefix "$RUNNER_TEMP/test" --no-audit --no-fund --ignore-scripts playwright@1.56.1
+          python3 web/server-run-check.py
           python3 web/build-check.py

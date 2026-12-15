@@ -1,3 +1,4 @@
+import {ServerPreview} from "./server-preview.js";
 import {usage,reserve,saveEnvironment,finish,runView,advance} from "./runs.js";
 import {Trials} from "./trials.js";
 import {PersonalTasks} from "./personal.js";
@@ -74,6 +75,7 @@ function validate(files,built=false){
 // A private key routes to one object. Neither that key nor the training code reaches storage.
 export class WorkspaceVault {
   constructor(ctx,env){
+    this.server=new ServerPreview(this);
     this.tasks=new PersonalTasks(ctx.storage,env);
     this.store=ctx.storage;
     this.sql=ctx.storage.sql;
@@ -113,6 +115,8 @@ export class WorkspaceVault {
     }
     if(route==="out")return this.serve(url,token,rest);
     const secret=route==="build-agent"?await hash(req.headers.get("authorization")||""):null;
+    if(route==="space"&&["serverPage","serverCall","serverStatus"].includes(input?.action))return this.server.page(input);
+    if(route==="build-agent"&&input&&this.get(token)?.run?.server&&!input.heartbeat)return this.server.agent(token,secret,input);
     return this.store.transactionSync(()=>route==="build-agent"?this.runner(token,secret,input):this.account(bucket,input,Number(req.headers.get("X-Ends"))));
   }
   serve(url,token,rest){
@@ -159,12 +163,13 @@ export class WorkspaceVault {
     }
     if(input?.error===true){
       finish(owner,p,stopping?"cancelled":"failed");
+    }else if(p.run.server&&input){return fail(409,"서버 실행 순서를 확인하세요.");
     }else if(stopping){
       return fail(409,"중지 요청이 접수되었습니다.");
     }else if(!input||input.stage){
       if(!advance(p.run,input))return fail(409,"실행 순서가 맞지 않습니다.");
       save();
-      return json(input?{ok:true}:{files:this.files(p.id,"source"),install:p.run.install,
+      return json(input?{ok:true}:{server:p.run.server,files:this.files(p.id,"source"),install:p.run.install,
         cacheScope:p.run.cache==="pending"?p.cacheScope||p.id:undefined});
     }else{
       if(p.run.stage!=="build")return fail(409,"테스트 결과를 먼저 확인하세요.");
@@ -208,6 +213,7 @@ export class WorkspaceVault {
       return json({files});
     }
     if(a.action==="delete"){
+      if(p.run?.server)this.server.close(p.run.id);
       this.sql.exec("DELETE FROM parts WHERE project=?",p.id);
       this.sql.exec("DELETE FROM meta WHERE id=?",p.id);
       return json({ok:true});
@@ -221,16 +227,24 @@ export class WorkspaceVault {
     }else if(a.action==="environment"){
       const problem=saveEnvironment(p,a,p.ticketHash&&p.deadline>Date.now());
       if(problem)return fail(...problem);
-    }else if(a.action==="build"){
+    }else if(a.action==="build"||a.action==="serverStart"){
+      if(a.action==="serverStart"){
+        const manifest=this.files(p.id,"source").find(f=>f.path==="package.json");
+        let start;
+        try{start=JSON.parse(atob(manifest.data)).scripts.start;}catch{}
+        if(typeof start!=="string"||!start.trim())return fail(400,"package.json에 start 스크립트가 필요합니다.");
+      }
       if(this.projects().some(x=>x.ticketHash&&x.deadline>Date.now()))return fail(409,"이미 실행 중인 프로젝트가 있습니다.");
       const problem=reserve(owner,p,a.ticketHash,nonce(),end,a.environment??p.environment);
       if(problem)return fail(...problem);
+      if(a.action==="serverStart"){p.run.server=true;p.run.cache="off";}
       this.set(owner);this.set(p);
       return json({project:view(p),endpoint:app+"/build-agent/"+bucket+"/"+p.id});
     }else if(a.action==="cancel"){
       if(!p.ticketHash||a.runId!==p.run?.id)return fail(409,"실행 상태가 변경됐습니다. 상태를 확인하세요.");
       if(!p.run||p.run.stage==="queued"||p.deadline<=Date.now())finish(owner,p,"cancelled");
       else p.run.state="stopping";
+      if(p.run?.server)this.server.close(p.run.id);
       this.set(owner);
     }else if(a.action==="preview"||a.action==="deploy"){
       const built=p.paths.includes("package.json");

@@ -1,0 +1,81 @@
+import assert from "node:assert/strict";
+import {DatabaseSync} from "node:sqlite";
+import {WorkspaceVault,spaceRequest} from "./src/space.js";
+import {sourcePath} from "./public/site-paths.js";
+const dbs=new Map();
+const env={VAULT:{idFromName:k=>k,get:k=>{
+  if(!dbs.has(k)){
+    const db=new DatabaseSync(":memory:");
+    const sql={exec:(q,...args)=>db.prepare(q).all(...args)};
+    dbs.set(k,new WorkspaceVault({storage:{sql,transactionSync(cb){db.exec("BEGIN");try{const v=cb();db.exec("COMMIT");return v;}catch(e){db.exec("ROLLBACK");throw e;}}}}));
+  }
+  return dbs.get(k);
+}}};
+const origin="https://mudex.mumuworld.com";
+global.fetch=async (url,opts)=>{assert(url.endsWith("/status"));return new Response("{}",{status:opts.headers.Authorization==="Bearer demo"?200:403});};
+const key="a".repeat(64),other="b".repeat(64);
+const call=(data,k=key,code="demo")=>spaceRequest(new Request(origin+"/space/account",{method:"POST",headers:{"X-Mudex-Key":k,Authorization:"Bearer "+code,Origin:origin},body:JSON.stringify(data)}),env);
+const go=async d=>{const r=await call(d);const out=await r.json();assert.equal(r.status,200,JSON.stringify(out));return out;};
+
+assert(!sourcePath("../key.json")&&!sourcePath(".env")&&!sourcePath("src/.git/config")&&!sourcePath(".mudex/meta.json"));
+assert.equal((await call({action:"list"},key,"disabled")).status,403);
+assert.equal((await call({action:"list"},other)).status,404);
+await go({action:"create",name:"demo"});
+
+const files=[{path:"package.json",data:btoa('{"scripts":{"start":"node server.js"}}')},
+  {path:"server.js",data:btoa("private")},{path:"public/index.html",data:btoa("<h1>Hi</h1>")}];
+const {project:{id,rev}}=await go({action:"save",name:"Demo",files});
+const ticket="e".repeat(64);
+const digest=async s=>Buffer.from(await crypto.subtle.digest("SHA-256",new TextEncoder().encode("Bearer "+s))).toString("hex");
+const start={action:"serverStart",id,rev,ticketHash:await digest(ticket)};
+const job=await go(start);
+const runner=(data,t=ticket)=>spaceRequest(new Request(job.endpoint,{method:data?"POST":"GET",headers:{Authorization:"Bearer "+t},body:data&&JSON.stringify(data)}),env);
+const session={id,rev,runId:job.project.run.id};
+const page={...session,action:"serverPage"};
+assert.equal((await call(page)).status,410);
+assert.equal((await call(start)).status,409);
+assert.equal((await runner(null,"wrong")).status,403);
+const setup=await (await runner()).json();
+assert(setup.server);
+assert.deepEqual(setup.files,files);
+assert.equal((await runner({files})).status,409);
+const ready=await (await runner({ready:true})).json();
+assert(ready.until>Date.now()&&ready.until<=Date.now()+300000);
+assert.equal((await runner({ready:true})).status,409);
+assert.equal((await call(page,other)).status,404);
+assert.equal((await call(page,key,"bad")).status,403);
+assert.equal((await call({...page,runId:"x"})).status,410);
+assert.deepEqual((await go(page)).files,[{path:"index.html",data:files[2].data}]);
+const query={...session,action:"serverCall",path:"/api/echo?q=1",method:"POST",type:"application/json",body:'{"x":1}'};
+for(const bad of [{path:"//external.com"},{path:"/api/../admin"},{path:"/api/a\r\nx:1"},{method:"CONNECT"},{body:"a".repeat(66000)}])
+  assert.equal((await call({...query,...bad})).status,400);
+const poll=runner({poll:true});
+const result=go(query);
+const {job:next}=await (await poll).json();
+assert.deepEqual(Object.keys(next).sort(),["body","id","method","path","type"]);
+assert.equal(next.path,query.path);
+const response={id:next.id,status:201,type:"application/json",body:query.body};
+assert.equal((await runner({reply:response})).status,200);
+assert.deepEqual(await result,{status:201,body:query.body,type:query.type});
+assert.equal((await runner({reply:response})).status,410);
+const pending=call(query);
+await new Promise(r=>setTimeout(r,10));
+await go({...session,action:"cancel"});
+assert.equal((await pending).status,410);
+assert.equal((await call(page)).status,410);
+assert((await (await runner({poll:true})).json()).stop);
+await runner({closed:true});
+assert.equal((await runner({poll:true})).status,403);
+assert.equal((await go({action:"list"})).projects[0].run.state,"cancelled");
+const second="f".repeat(64);
+const newer=await go({...start,ticketHash:await digest(second)});
+await runner(null,second);
+const {until}=await (await runner({ready:true},second)).json();
+assert.equal((await call(page)).status,410);
+const now=Date.now;
+Date.now=()=>until+1;
+assert.equal((await call({...page,runId:newer.project.run.id})).status,410);
+assert.equal((await runner({poll:true},second)).status,403);
+assert.equal((await go({action:"list"})).projects[0].run.state,"expired");
+Date.now=now;
+console.log("Private server ownership, relay limits, cancellation and expiration passed");
