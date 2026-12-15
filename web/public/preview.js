@@ -94,7 +94,7 @@ export async function pageDocument(job,path,isolated=false,snapshot=null) {
   const base=doc.createElement("base");
   base.href=new URL(doc.querySelector("base[href]")?.getAttribute("href")||".",page).href;
   const probe=doc.createElement("script");
-  probe.textContent="("+observePage.toString()+")();";
+  probe.textContent=(snapshot?.initialize?"("+snapshot.initialize.toString()+")();":"")+"("+observePage.toString()+")();";
   doc.head.prepend(base,probe);
   if(isolated){
     const policy=doc.createElement("meta");
@@ -235,7 +235,7 @@ export function phaserIterationFix(html,issue){
 }
 
 // Only load the authenticated response in an opaque iframe. Never put source or credentials on a public URL.
-export async function privateDocument(files,entry="index.html"){
+export async function privateDocument(files,entry="index.html",initialize=null){
   const asset=new Map(files.map(f=>[f.path,f.data]));
   const raw=path=>{
     const data=atob(asset.get(path));
@@ -260,5 +260,5 @@ export async function privateDocument(files,entry="index.html"){
     }
     return "data:"+type+";base64,"+asset.get(path);
   }
-  return pageDocument(null,entry,true,{readText:raw,resource});
+  return pageDocument(null,entry,true,{readText:raw,resource,initialize});
 }

@@ -227,12 +227,13 @@ export class WorkspaceVault {
     }else if(a.action==="environment"){
       const problem=saveEnvironment(p,a,p.ticketHash&&p.deadline>Date.now());
       if(problem)return fail(...problem);
-    }else if(a.action==="build"||a.action==="serverStart"){
-      if(a.action==="serverStart"){
+    }else if(["build","serverStart","serverCheck"].includes(a.action)){
+      if(a.action!=="build"){
         const manifest=this.files(p.id,"source").find(f=>f.path==="package.json");
         let start;
         try{start=JSON.parse(atob(manifest.data)).scripts.start;}catch{}
         if(typeof start!=="string"||!start.trim())return fail(400,"package.json에 start 스크립트가 필요합니다.");
+        if(a.action==="serverCheck")return json({ok:true});
       }
       if(this.projects().some(x=>x.ticketHash&&x.deadline>Date.now()))return fail(409,"이미 실행 중인 프로젝트가 있습니다.");
       const problem=reserve(owner,p,a.ticketHash,nonce(),end,a.environment??p.environment);

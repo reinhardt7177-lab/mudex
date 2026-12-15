@@ -320,3 +320,11 @@ body[data-studio=video] #openSpace {display:none}
   .inboxFilters button {justify-content:space-between}
   #watchStrip div {flex-basis:100%}
 }
+
+.serverSetup,.serverLive {margin-top:16px;border-top:1px solid var(--line);padding-top:16px}
+.serverLive {display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:12px}
+.serverLive small {display:block;margin-top:5px}
+.spacePanel .serverLive .cloudActions {margin:0}
+.spacePanel #openServer {display:inline-flex;align-items:center;background:var(--text);color:var(--bg);border-radius:10px;padding:9px 14px;font-weight:600;text-decoration:none}
+.serverBar small {font-variant-numeric:tabular-nums}
+@media(max-width:520px){.serverBar b{display:none}.spacePanel .serverBar{gap:6px}.serverBar small{font-size:11px}}

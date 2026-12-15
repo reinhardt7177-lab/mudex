@@ -193,7 +193,7 @@ async function main() {
     await page.getByText("개인 키 로그인",{exact:true}).waitFor();
     assert.equal(await page.locator("[data-task]").count(),0);
     await page.click("#closeCloud");
-    const projectData={action:"save",name:"Quiz Lab",files:[{path:"package.json",data:btoa('{"scripts":{"test":"node check.cjs"}}')}]};
+    const projectData={action:"save",name:"Quiz Lab",files:[{path:"package.json",data:btoa('{"scripts":{"test":"node check.cjs","start":"node server.js"}}')}]};
     const saved=await spaceRequest(new Request(prod+"/space/account",{method:"POST",headers:{origin:prod,Authorization:"Bearer test","X-Mudex-Key":key},body:JSON.stringify(projectData)}),env);
     const {project:lab}=await saved.json();
     let agent;
@@ -202,7 +202,7 @@ async function main() {
       if(req.method()==="OPTIONS")return route.fulfill({status:204});
       if(req.url().endsWith("/org/runner"))return route.fulfill({json:{private:true,default_branch:"main"}});
       if(req.method()==="GET")return route.fulfill({status:404});
-      assert(req.url().includes("mudex-run-v3.yml"));
+      assert(/mudex-(run-v3|server-v1)\.yml/.test(req.url()));
       if(req.method()==="POST"){
         const {endpoint,ticket}=req.postDataJSON().inputs;
         agent=data=>spaceRequest(new Request(endpoint,{method:data?"POST":"GET",headers:{Authorization:"Bearer "+ticket},body:data&&JSON.stringify(data)}),env);
@@ -260,6 +260,7 @@ async function main() {
     await second.getByText(/390px · 통과/).waitFor();
     await second.click("#privateSpace");
     await second.frameLocator("#privateFrame").getByText("Private build").waitFor();
+    await require(path.resolve("web/server-flow.cjs"))(page,()=>agent,key,prepare);
     await page.click("#closeSpace");
     const taskId=crypto.randomUUID();
     const req=await spaceRequest(new Request(prod+"/space/account",{method:"POST",headers:{origin:prod,Authorization:"Bearer test","X-Mudex-Key":key},

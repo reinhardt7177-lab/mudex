@@ -42,3 +42,5 @@ export function guidePicker(root,files,load,choose){
   }
   root.append(preview);
 }
+
+export const serverGuide="백엔드가 필요한 새 앱은 사용자가 다른 환경을 지정하지 않으면 Node.js 22에서 npm start로 실행하도록 package.json과 server.js를 작성하세요. process.env.PORT 또는 3000에서 수신하고 public/index.html에 화면을 넣어 fetch('/api/...')로 JSON을 주고받으세요. 서버 미리보기에서는 설치 후 외부 통신이 차단되므로 CDN과 외부 서비스에 의존하지 마세요. 동기화 · 배포에서 프로젝트를 저장하고 실행 환경에서 서버 실행을 누르도록 안내하세요.";
