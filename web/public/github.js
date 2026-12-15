@@ -34,7 +34,7 @@ export function github(token="", request=fetch) {
       method:body?"POST":"GET",headers,body:body?JSON.stringify(body):undefined,redirect:"error",cache:"no-store",referrerPolicy:"no-referrer"
     });
     const data=await res.json().catch(()=>({}));
-    if(!res.ok) throw Error("GitHub "+res.status+" · "+(data.message || "저장소 이름과 토큰 권한을 확인하세요."));
+    if(!res.ok)throw Object.assign(Error("GitHub "+res.status+" · "+(data.message||"저장소 이름과 토큰 권한을 확인하세요.")),{status:res.status});
     return data;
   }
   const head=(repo,branch)=>api(repo,"/commits/"+enc(branch));
@@ -111,10 +111,30 @@ export function github(token="", request=fetch) {
       return api(meta.repo,path+"/rerun-failed-jobs",{});
     },
     async prs(repo){return api(repo,"/pulls?state=open&per_page=50");},
-    async reviewFiles(repo,n,sha){
+    async openHeads(repo){
+      const pulls=[];
+      for(let page=1;page<=3;page++){
+        const batch=await api(repo,"/pulls?state=open&per_page=100&page="+page);
+        pulls.push(...batch);
+        if(batch.length<100)return pulls;
+      }
+      throw Error("열린 PR이 300개 이상인 저장소는 수동 리뷰를 이용하세요.");
+    },
+    async publishReview(repo,n,sha,body,beforePost){
+      if(!token)throw Error("GitHub 탭에서 리뷰 쓰기 권한이 있는 토큰으로 연결하세요.");
+      if(!body.trim()||body.length>60000)throw Error("댓글은 1~60,000자로 작성하세요.");
+      const latest=await prInfo(repo,n);
+      if(latest.state!=="open"||latest.head.sha!==sha)throw Error("PR이 닫혔거나 커밋이 변경됐습니다. 댓글을 게시하지 않았습니다.");
+      await beforePost?.();
+      const review=await api(repo,"/pulls/"+number(n)+"/reviews",{event:"COMMENT",commit_id:sha,body});
+      if(!Number.isSafeInteger(review.id)||review.id<1)throw Error("GitHub 게시 결과를 확인하세요.");
+      return review.id;
+    },
+    async reviewFiles(repo,n,sha,automatic=false){
       const list=await api(repo,"/pulls/"+number(n)+"/files?per_page=100");
       const pr=await prInfo(repo,n);
       if(pr.state!=="open"||pr.head.sha!==sha)throw Error("PR이 변경됐습니다. 목록을 다시 열어 주세요.");
+      if(automatic&&(pr.draft||pr.head.repo?.full_name?.toLowerCase()!==repo.toLowerCase()))throw Error("자동 리뷰 대상에서 제외된 PR입니다.");
       const files=list.filter(f=>validPath(f.filename)&&typeof f.patch==="string"&&f.patch.length>0)
         .map(f=>({path:f.filename,content:f.patch}));
       return {files,omitted:Math.max(0,pr.changed_files-files.length)};

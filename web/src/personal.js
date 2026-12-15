@@ -1,3 +1,6 @@
+import {ReviewWatch} from "./review-watch.js";
+import {runView} from "./runs.js";
+import {failedCheck} from "../public/inbox.js";
 import {validReferences} from "../public/references.js";
 import {goodFiles} from "./cloud.js";
 import {DEFAULT_MODEL} from "../public/models.js";
@@ -23,6 +26,7 @@ export class PersonalTasks {
     this.store=storage;
     this.sql=storage.sql;
     this.jobs=env?.TASKS;
+    this.watch=new ReviewWatch(this.sql);
     this.sql.exec("CREATE TABLE IF NOT EXISTS work (id TEXT PRIMARY KEY, expires INTEGER, card TEXT, source TEXT)");
   }
   item(id){return Array.from(this.sql.exec("SELECT * FROM work WHERE id=? AND expires>?",id,Date.now()))[0];}
@@ -34,11 +38,18 @@ export class PersonalTasks {
     this.sql.exec("DELETE FROM work WHERE expires<=?",Date.now());
     await this.schedule();
   }
-  async handle(a,headers,repair=null){
+  async handle(a,headers,repair=null,fingerprint=null){
     const now=Date.now(),id=a.id;
     this.sql.exec("DELETE FROM work WHERE expires<=?",now);
+    if(["taskWatch","taskPause","taskWatchStatus"].includes(a.action))return this.watch.control(a,headers);
+    if(a.action==="taskAuto")return this.watch.submit(a,headers,this);
     if(a.action==="taskList"){
       const tasks=Array.from(this.sql.exec("SELECT card FROM work ORDER BY rowid DESC"),r=>JSON.parse(r.card));
+      const checks=new Map(Array.from(this.sql.exec("SELECT task,data FROM trials"),row=>{
+        const trial=JSON.parse(row.data);
+        return [row.task,failedCheck({...trial,run:runView(trial)})];
+      }));
+      for(const t of tasks)if(checks.get(t.id))t.failedCheck=true;
       return reply({tasks});
     }
     if(typeof id!=="string"||!/^[a-f0-9-]{36}$/.test(id))return missing();
@@ -84,6 +95,10 @@ export class PersonalTasks {
       const card={id,meta,review:!!input.review,model:DEFAULT_MODEL,state:"queued",at:now,expires,
         title:String(a.title||input.prompt).slice(0,68),parent:parent?.id,version:(parent?.version||0)+1,
         priorCost:parent?(parent.priorCost||0)+(parent.cost||0):0};
+      if(card.review&&meta&&Number.isSafeInteger(a.number)&&a.number>0){
+        card.number=a.number;card.automatic=!!fingerprint;
+        card.reviewPaths=input.files.map(f=>f.path);
+      }
       inheritPull(card,parent);
       const source=card.review?null:{meta,cacheScope:prior?.cacheScope||crypto.randomUUID(),
         environment:repair?.environment??prior?.environment,inputs:repair?.inputs||input.files,base:prior?.base||input.files};
@@ -95,6 +110,7 @@ export class PersonalTasks {
       }
       // Claim the parent and insert the child before yielding to another device.
       this.store.transactionSync(()=>{
+        if(fingerprint)this.sql.exec("INSERT INTO reviewed VALUES (?,?)",fingerprint,now);
         if(repair)this.sql.exec("UPDATE work SET card=? WHERE id=?",JSON.stringify(parent),parent.id);
         this.sql.exec("INSERT INTO work VALUES (?,?,?,?)",id,expires,JSON.stringify(card),JSON.stringify(source));
       });
@@ -108,6 +124,24 @@ export class PersonalTasks {
       return reply({task:card});
     }
     const card=JSON.parse(existing.card);
+    if(a.action==="taskResolve"||a.action==="taskPublishStart"||a.action==="taskPublishEnd"){
+      if(card.state!=="done")return fail(409,"완료된 작업만 처리할 수 있습니다.");
+      if(a.action==="taskResolve")card.resolved=a.resolved===true;
+      else{
+        if(!card.review||!card.number||card.published)return fail(409,"이미 게시됐거나 게시할 수 없는 리뷰입니다.");
+        if(a.action==="taskPublishStart"){
+          if(card.publishing)return fail(409,"이미 게시를 시도했습니다. GitHub에서 확인하세요.");
+          card.publishing=true;
+        }else{
+          if(!card.publishing)return fail(409,"게시 요청을 확인하세요.");
+          if(Number.isSafeInteger(a.reviewId)&&a.reviewId>0){card.published=a.reviewId;card.resolved=true;}
+          else if(!a.rejected)return fail(400,"게시 결과를 확인하세요.");
+          delete card.publishing;
+        }
+      }
+      this.sql.exec("UPDATE work SET card=? WHERE id=?",JSON.stringify(card),id);
+      return reply({task:card});
+    }
     if(a.action==="taskDelete"){
       this.sql.exec("DELETE FROM work WHERE id=?",id);
       if(!card.copy)await run("DELETE");
@@ -143,6 +177,6 @@ export class PersonalTasks {
     this.sql.exec("UPDATE work SET card=? WHERE id=?",JSON.stringify(fresh),id);
     if(a.summary)return reply({state:fresh.state,cost:fresh.cost});
     return reply({...result,source:result.state==="done"?JSON.parse(current.source):null,
-      linked:fresh.linked,pullTarget:fresh.pullTarget});
+      resolved:fresh.resolved,published:fresh.published,publishing:fresh.publishing,linked:fresh.linked,pullTarget:fresh.pullTarget});
   }
 }

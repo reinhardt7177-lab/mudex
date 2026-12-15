@@ -60,7 +60,7 @@ export function showReviews({root,client,repo,esc,action,submit,baseSha}){
         const chosen=[...scope.querySelectorAll("[data-review]:checked")].map(c=>files[+c.dataset.review]);
         if(!chosen.length||chosen.length>16)throw Error("검토할 파일을 1~16개 선택하세요.");
         if(!confirm(repo+" #"+pr.number+" · "+sha.slice(0,7)+"에서 선택한 "+chosen.length+"개 파일의 변경을 AI로 검토할까요? 모델 사용료가 차감됩니다."))return;
-        await submit("PR #"+pr.number+" 코드 리뷰 · "+sha.slice(0,7),chosen,{review:true,meta:{repo,branch:pr.head.ref,sha},base:[]});
+        await submit("PR #"+pr.number+" 코드 리뷰 · "+sha.slice(0,7),chosen,{review:true,number:pr.number,meta:{repo,branch:pr.head.ref,sha},base:[]});
       });
     });
   });

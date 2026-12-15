@@ -99,7 +99,7 @@ export class CloudJob {
       return reply({state:"deleted"});
     }
     const {auth,input,expires,...view}=job;
-    return reply(view);
+    return reply({...view,expires});
   }
   async alarm(){
     const db=this.db, job=await db.get("job");

@@ -46,7 +46,7 @@ async function showScreen(root,html,width,scenario,caption){
   },1600);
 }
 
-export async function setupVerification({root,item,source,current,changes,selected,space,personal,action,esc,onFix,onCopy,onRepair,onOpenRepair}){
+export async function setupVerification({root,item,source,current,changes,selected,space,personal,action,esc,onFix,onCopy,onTrial,onRepair,onOpenRepair}){
   const $=s=>root.querySelector(s);
   const picks=[...root.parentElement.querySelectorAll("[data-pick]")];
   const {id}=item,rev=item.version||1;
@@ -234,6 +234,7 @@ export async function setupVerification({root,item,source,current,changes,select
       trial={key:bundle.key,selected:bundle.selected,report};
       source.trial=trial;
       await saveTrial(id,trial);
+      onTrial(trial);
     }
     stale=false;paint();
   }

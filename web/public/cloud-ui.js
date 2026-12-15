@@ -1,3 +1,6 @@
+import {filters,groups,failedCheck} from "./inbox.js";
+import {autoReviews,watchPanel,watchStatus} from "./review-automation.js";
+import {reviewComment} from "./review-comment.js";
 import {inheritPull} from "./pull-target.js";
 import {setupVerification} from "./verification.js";
 import {showChecks,showReviews} from "./checks.js";
@@ -23,6 +26,8 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
   const costText=t=>t.cost==null?"":("이번 "+price(t.cost)+" · 누적 "+price((t.priorCost||0)+t.cost));
   function updateTask(item,result){
     item.state=result.state;
+    if(!personal&&result.expires)item.expires=result.expires;
+    if(!personal&&["done","error"].includes(item.state)&&!item.expires)item.expires=item.at+86400000;
     if(result.cost!=null)item.cost=Number(result.cost);
     if(item.state==="expired")forgetSource(item.id).catch(()=>{});
   }
@@ -33,12 +38,20 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
   document.body.append(d);
   const body=d.querySelector(".cloudBody");
   let token="",repo="",ref="",connected=null,key="",tasks=[],timer,epoch=0,draft="",owner="",busy=false;
-  let refs=[];
+  let refs=[],filter="all",historyRefresh=null;
+  const watcher=autoReviews(space,()=>!!space.name&&owner===settings.code,task=>{
+    watchStatus($("#watchStrip"),watcher,err);
+    if(task&&personal){
+      $("#cloudCount").textContent=tasks.filter(t=>["queued","running"].includes(t.state)).length+1;
+      historyRefresh?.();
+    }
+  });
   let personal=false,ready=false;
   // A project name only identifies its source in the tab where it was submitted.
   const origins=new Map(),unsynced=new Map();
   document.addEventListener("mudex-account",()=>{
     epoch++;clearTimeout(timer);
+    watcher.clear();filter="all";historyRefresh=null;
     personal=ready=false;tasks=[];origins.clear();unsynced.clear();
     refs=[];token=repo=ref=draft="";connected=null;
     $("#cloudCount").textContent="";
@@ -51,7 +64,7 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
   };
   async function init(usePersonal=!!space.name){
     if(!settings.code) throw Error("먼저 연수 코드로 입장하세요.");
-    if(owner!==settings.code){ owner=settings.code; token=""; connected=null; repo=ref=""; }
+    if(owner!==settings.code){ watcher.clear();owner=settings.code; token=""; connected=null; repo=ref=""; }
     const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(owner));
     key="mudex.tasks."+Array.from(new Uint8Array(digest).slice(0,12)).join("-");
     const fromVault=usePersonal&&!!space.name;
@@ -82,7 +95,7 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
     };
   };
   function navigate(page){
-    epoch++; clearTimeout(timer); err("");
+    epoch++; clearTimeout(timer); err("");historyRefresh=null;
     d.querySelectorAll("[data-page]").forEach(b=>b.setAttribute("aria-pressed",page===b.dataset.page));
     if(page==="github") gitPage();
     if(page==="new") compose();
@@ -101,6 +114,7 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
     catch(e){tasks=[];$("#cloudCount").textContent="";body.replaceChildren();err(e.message);return;}
     finally{busy=false;}
     if(opening){
+      filter="all";
       draft=[$("#input").value.trim(),...context.items.filter(i=>!i.image&&i.text.startsWith("적용 스킬")).map(i=>i.text)].filter(Boolean).join("\n\n");
       refs=[];
       busy=true;
@@ -135,13 +149,17 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
       <label>개인 액세스 토큰 · 선택<input id="githubToken" type="password" autocomplete="off" placeholder="${token?"이 탭에서 연결됨":"github_pat_…"}"></label>
       <p>토큰은 탭 메모리에서 GitHub API로만 전송됩니다. <a target="_blank" rel="noreferrer" href="https://github.com/settings/personal-access-tokens/new">저장소별 토큰 만들기 ↗</a></p>
       <div class="cloudActions">${token || meta?'<button id="unlink">연결 해제</button>':""}<button class="solid" id="connectGit">저장소 열기</button></div>
+      <div id="watchStrip" hidden></div><div id="watchControl"></div>
       ${meta?`<hr><h3>${esc(meta.repo)} <small>${esc(meta.branch)} · ${esc(meta.sha.slice(0,7))}</small></h3>
         <div class="cloudActions"><button id="actions">Actions 실행</button><button id="reviews">PR 코드 리뷰</button><button id="chooseSource" class="solid">파일 선택 · ${connected.files.length}개</button></div><div class="commitChecks"></div><div id="runs"></div>`:""}`;
-    action("#unlink",()=>{token="";connected=null;repo=ref="";gitPage();});
+    watchStatus($("#watchStrip"),watcher,err);
+    if(meta)watchPanel({root:$("#watchControl"),watcher,repo:meta.repo,client:github(token),personal,action,esc});
+    action("#unlink",async()=>{await watcher.stop();token="";connected=null;repo=ref="";gitPage();});
     action("#connectGit",async()=>{
       const next=repoName($("#repository").value), branch=$("#branchName").value.trim();
       const secret=$("#githubToken").value.trim() || token;
       const result=await github(secret).tree(next,branch);
+      if(watcher.current)await watcher.stop();
       token=secret; repo=next; ref=result.meta.branch; connected=result;
       gitPage();
     });
@@ -174,12 +192,13 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
       item.repair=true;
       item.title=("검사 수정 · "+parent.title).slice(0,68);
     }
+    if(item.review&&source.number){item.number=source.number;item.reviewPaths=inputs.map(f=>f.path);}
     if(!personal)inheritPull(item,parent);
     const data={...attachments,repair:item.repair,review:item.review,prompt:previous?"이전 작업 요약(참고용)\n"+previous.slice(0,1600)+"\n\n후속 요청\n"+prompt:prompt,model:DEFAULT_MODEL,effort:DEFAULT_EFFORT,files:inputs};
     if(!validReferences(data))throw Error("요청 전체가 128KB를 넘습니다. 파일을 줄여 주세요.");
     if(personal){
       const receipt=repair?await space.request("checkRepair",{...repair.target,child:item.id,paths:inputs.map(f=>f.path)}):
-        await space.request("taskSubmit",{id:item.id,title:item.title,meta:item.meta,parent:item.parent,input:data});
+        await space.request("taskSubmit",{id:item.id,title:item.title,meta:item.meta,number:item.number,parent:item.parent,input:data});
       Object.assign(item,receipt.task);
       if(source.project)origins.set(item.id,source.project);
     }else{
@@ -193,7 +212,7 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
     }
     if(attachments){refs=[];draft="";}
     if(repair)parent.repairedBy=item.id;
-    tasks.unshift(item);store();
+    tasks.unshift(item);filter="all";store();
     if(repair)return detail(item);
     navigate("tasks");
   }
@@ -258,27 +277,43 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
     });
   }
   function historyPage(){
-    body.innerHTML=`<h2>클라우드 작업</h2>
+    body.innerHTML=`<h2>작업함</h2>
       <div class="taskScope"><div><b>${personal?esc(space.name)+" · 개인 보관함":"이 브라우저"}</b>
       <small>${personal?"다른 기기에서도 같은 개인 키로 열 수 있습니다.":"개인 키로 로그인하면 새 작업을 다른 기기에서 이어갈 수 있습니다."}</small></div>
       <button id="changeScope">${personal?"브라우저 기록":space.name?"개인 보관함":"개인 키 로그인"}</button></div>
-      ${tasks.length?"":"<p>보관 중인 작업이 없습니다.</p>"}<div id="remoteJobs"></div><div class="cloudActions"><button class="solid" id="another">새 작업</button></div>`;
+      <div id="watchStrip" hidden></div>
+      <div class="inboxFilters" aria-label="작업 필터"></div><small id="filterHint"></small><div id="remoteJobs"></div><div class="cloudActions"><button class="solid" id="another">새 작업</button></div>`;
     action("#changeScope",async()=>{
       if(!space.name){d.close();space.open();return;}
-      await init(!personal);navigate("tasks");
+      filter="all";await init(!personal);navigate("tasks");
     });
     action("#another",()=>navigate("new"));
     const generation=epoch;
+    watchStatus($("#watchStrip"),watcher,err);
     const expiry=t=>t.expires?(t.cost==null?"":" · ")+new Date(t.expires).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})+" 만료":"";
     const draw=()=>{
-      $("#remoteJobs").innerHTML=tasks.map((t,i)=>`<button class="remoteJob" data-task="${i}"><span>${t.version>1?"v"+Number(t.version)+" · ":""}${esc(t.title)}<small>${esc(t.meta?.repo||t.model)} · ${new Date(t.at).toLocaleString("ko-KR")}</small><small>${costText(t)}${expiry(t)}</small></span><b>${statuses[t.state]||"확인 중"}</b></button>`).join("");
+      const now=Date.now();
+      const rows=tasks.map((t,i)=>({t,i,flags:groups(t,now)}));
+      const matches=(r,k)=>k==="all"||r.flags.includes(k);
+      $(".inboxFilters").innerHTML=Object.entries(filters).map(([k,label])=>
+        `<button data-inbox="${k}" aria-pressed="${k===filter}">${label} <span>${rows.filter(r=>matches(r,k)).length}</span></button>`).join("");
+      for(const button of body.querySelectorAll("[data-inbox]"))button.onclick=()=>{if(!busy){filter=button.dataset.inbox;draw();}};
+      $("#filterHint").textContent=({all:"",failed:"AI 작업이나 실행 및 검사가 실패한 작업입니다.",pending:"완료된 작업과 리뷰 초안을 확인하고 검토 완료로 표시하세요.",soon:"2시간 이내에 만료되는 작업입니다. 필요한 결과를 미리 저장하세요."})[filter];
+      const list=rows.filter(r=>matches(r,filter));
+      if(filter==="soon")list.sort((a,b)=>a.t.expires-b.t.expires);
+      $("#remoteJobs").innerHTML=list.map(({t,i,flags})=>{
+        const label=t.expires<=now||t.state==="expired"?"만료":t.failedCheck?"검사 실패":t.published?"댓글 게시됨":t.resolved?"검토 완료":flags.includes("pending")?"검토 대기":statuses[t.state]||"확인 중";
+        return `<button class="remoteJob" data-task="${i}"><span>${t.version>1?"v"+Number(t.version)+" · ":""}${esc(t.title)}<small>${esc(t.meta?.repo||t.model)} · ${new Date(t.at).toLocaleString("ko-KR")}</small><small>${costText(t)}${expiry(t)}</small></span><b class="${flags.includes("failed")?"attention":""}">${label}</b></button>`;
+      }).join("")||"<p>"+(tasks.length?"해당하는 작업이 없습니다.":"보관 중인 작업이 없습니다.")+"</p>";
       for(const b of body.querySelectorAll("[data-task]")) action('[data-task="'+b.dataset.task+'"]',()=>detail(tasks[+b.dataset.task]));
     };
     draw();
+    historyRefresh=()=>{if(generation===epoch){clearTimeout(timer);timer=setTimeout(update,200);}};
     async function update(){
+      if(generation!==epoch)return;
       if(busy){timer=setTimeout(update,1000);return;}
       const pending=tasks.filter(t=>["queued","running"].includes(t.state));
-      if(!pending.length&&!personal)return;
+      if(!pending.length&&!personal){draw();timer=setTimeout(update,60000);return;}
       try{
         if(!pending.length){
           const {tasks:list}=await space.request("taskList");
@@ -286,7 +321,7 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
           if(JSON.stringify(list)!==JSON.stringify(tasks)){
             tasks=list;store();navigate("tasks");return;
           }
-          timer=setTimeout(update,30000);
+          draw();timer=setTimeout(update,30000);
           return;
         }
         await Promise.all(pending.map(async t=>{updateTask(t,await request(t.id,"GET",{summary:true}));}));
@@ -299,7 +334,7 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
       }
     }
     if(tasks.some(t=>["queued","running"].includes(t.state)))timer=setTimeout(update,0);
-    else if(personal)timer=setTimeout(update,30000);
+    else timer=setTimeout(update,30000);
   }
   async function detail(item){
     let result;
@@ -310,6 +345,7 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
     }
     epoch++;clearTimeout(timer);
     if(personal){
+      if(result.state==="done"&&!item.copy)Object.assign(item,{published:result.published,publishing:result.publishing,resolved:result.resolved});
       if(result.pullTarget)item.pullTarget=result.pullTarget;
       if(result.linked){item.linked=result.linked;item.pr=result.linked.url;unsynced.delete(item.id);}
     }else if(item.parent)inheritPull(item,tasks.find(t=>t.id===item.parent));
@@ -336,13 +372,16 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
         <small>${esc(link.branch)} → ${esc(meta.branch)}</small></div>
         <a href="https://github.com/${esc(link.repo)}/pull/${Number(link.number)}" target="_blank" rel="noreferrer">PR 열기 ↗</a></section>`:""}
       ${waiting?'<div class="prPending">GitHub 반영 완료 · 보관함에 연결 기록을 저장하지 못했습니다.<button id="retryLink">연결 기록 다시 저장</button></div>':""}
+      ${item.review&&item.number&&item.reviewPaths&&item.state==="done"?'<section id="reviewDraft"></section>':""}
       ${linked||item.review?'<div class="commitChecks"></div>':""}
       ${source?.project?`<p>원본 프로젝트 · ${esc(source.project)}</p>`:""}
       ${source&&current.length&&!item.review?'<section id="verifyTask" aria-label="실행 및 검사"></section>':""}
       ${canContinue?`<details class="follow"><summary id="continueTask">이어서 수정</summary><textarea id="followText" rows="3" placeholder="이번 결과에서 바꿀 부분을 적어 주세요"></textarea><p>현재 버전 전체 파일 ${current.length}개와 요약을 보냅니다. 새 버전이 생기며 사용료가 추가됩니다.</p><button id="sendFollow" class="solid">다음 버전 만들기</button></details>`:""}
       ${target?`<section id="pullReview"><div class="pullTools"><strong>PR #${Number(target.number)} 이어서 수정</strong>
         <button id="comparePull">PR과 비교</button></div><div id="pullDelta" aria-live="polite">초안과 비교한 뒤 추가할 파일을 선택하세요.</div></section>`:""}
-      <div class="cloudActions"><button id="deleteTask">삭제</button>${current.length?'<button id="saveFiles">새 프로젝트로 저장</button>':""}
+      <div class="cloudActions"><button id="backInbox">작업함</button>
+      ${item.state==="done"&&!item.copy&&!item.published&&!item.linked&&!item.pr?`<button id="resolveTask">${item.resolved?"검토 대기로":"검토 완료"}</button>`:""}
+      <button id="deleteTask">삭제</button>${current.length?'<button id="saveFiles">새 프로젝트로 저장</button>':""}
       ${changes.length && source?.project?'<button id="applyFiles" class="solid">원본에 선택 적용</button>':""}
       ${changes.length && meta && !item.pr && !link?'<button class="solid" id="createPull">초안 PR 만들기</button>':""}
       ${!link&&item.pr?.startsWith("https://github.com/")?`<a href="${esc(item.pr)}" target="_blank" rel="noreferrer">PR 열기 ↗</a>`:""}</div>`;
@@ -378,6 +417,34 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
       };
       timer=setTimeout(check,Math.max(0,Math.min(item.expires-Date.now(),30000)));
     }
+    action("#backInbox",()=>personal?open("tasks"):navigate("tasks"));
+    const saveReview=async(action,data)=>{
+      if(personal)Object.assign(item,(await space.request(action,{id:item.id,...data})).task);
+      else{
+        if(action==="taskResolve")item.resolved=data.resolved;
+        if(action==="taskPublishStart"){
+          return navigator.locks.request("review:"+item.id,()=>{
+            const records=JSON.parse(localStorage.getItem(key)||"[]");
+            const current=records.find(t=>t.id===item.id);
+            if(!current||current.published||current.publishing)throw Error("작업을 다시 열어 게시 상태를 확인하세요.");
+            item.publishing=current.publishing=true;
+            localStorage.setItem(key,JSON.stringify(records));
+          });
+        }
+        if(action==="taskPublishEnd"){
+          delete item.publishing;
+          if(data.reviewId){item.published=data.reviewId;item.resolved=true;}
+        }
+        store();
+      }
+      if(item.published)$("#resolveTask")?.remove();
+    };
+    action("#resolveTask",async()=>{
+      await saveReview("taskResolve",{resolved:!item.resolved});
+      return personal?open("tasks"):navigate("tasks");
+    });
+    if($("#reviewDraft"))reviewComment({root:$("#reviewDraft"),item,summary:result.summary,esc,action,save:saveReview,
+      client:connected?.meta.repo.toLowerCase()===meta.repo.toLowerCase()&&token?github(token):null});
     if(linked||item.review)showChecks(body.querySelector(".commitChecks"),github(token),linked||meta,esc,true);
     const selected=()=>Array.from(body.querySelectorAll("[data-pick]:checked"),b=>changes[Number(b.dataset.pick)]);
     const checkedFiles=()=>selected().map(c=>({path:c.path,content:c.after}));
@@ -470,6 +537,7 @@ export function setupCloud({state,space,esc,context,saveProject,applyProject,ico
     body.setAttribute("aria-busy","true");
     try{
       await setupVerification({root,item,source,current,changes,selected,space,personal,action,esc,
+        onTrial:trial=>{if(!personal){item.failedCheck=failedCheck(trial);store();}},
         onRepair:repair=>submit(repair.prompt,repair.files,source,item,"",repair),
         onOpenRepair:async id=>{
           await init(personal);

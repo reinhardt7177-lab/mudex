@@ -104,3 +104,22 @@ assert.deepEqual(await append(),{...target,sha:updated});
 await assert.rejects(append());
 assert.equal(writes.length,2);
 console.log("Draft PR update, selected files, no-op, branch identity, race and duplicate checks passed");
+
+const posted=[];
+const publisher=github("mock",async(url,opts)=>{
+  if(opts.method==="POST"){posted.push(JSON.parse(opts.body));return Response.json({id:42});}
+  return Response.json({state:"open",head:{sha:current,ref:"feature"}});
+});
+await assert.rejects(publisher.publishReview("org/repo",8,"abc","review"));
+assert.equal(posted.length,0);
+current="abc";
+assert.equal(await publisher.publishReview("org/repo",8,"abc","review"),42);
+assert.deepEqual(posted,[{event:"COMMENT",body:"review",commit_id:"abc"}]);
+const {groups,reviewScope}=await import("./public/inbox.js");
+const now=Date.now();
+assert.deepEqual(groups({state:"done",review:true,expires:now+360000},now),["pending","soon"]);
+assert.deepEqual(groups({state:"done",resolved:true,review:true},now),[]);
+assert.deepEqual(groups({state:"done",failedCheck:true},now),["failed"]);
+assert.deepEqual(groups({state:"expired"},now),[]);
+assert.equal(reviewScope([{path:"a.js",content:"ok"},{path:"config.json",content:"password=not-public"}]).length,1);
+console.log("Inbox grouping, patch scope and commit-bound comment approval passed");
