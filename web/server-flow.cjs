@@ -57,10 +57,21 @@ module.exports=async(page,agent,key,prepare)=>{
     const frame=p.frameLocator("#privateFrame");
     const run=frame.getByRole("button",{name:"Run",exact:true});
     await run.waitFor();
+    // The resized modal and its sandbox are composited separately in headless Chrome.
+    await p.bringToFront();
+    await run.evaluate(async button=>{
+      await document.fonts.ready;
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      if(button.disabled)throw Error("Disabled preview control");
+    });
+    if(!keyboard){
+      await run.hover();
+      await frame.locator("button:hover").waitFor();
+    }
     // Confirm the app sent its request before asking the independent runner to collect it.
     const sent=p.waitForRequest(req=>req.url().endsWith("/space/account")&&req.method()==="POST"&&req.postDataJSON().path==="/api/test");
-    await Promise.all([sent,keyboard?run.press("Enter"):run.click()]);
-    await frame.getByText("Sending",{exact:true}).waitFor();
+    await Promise.all([sent,keyboard?run.press("Enter"):run.click(),
+      frame.getByText("Sending",{exact:true}).waitFor({timeout:3500})]);
     const job=await send("/api/test","application/json",'{"answer":"API connected"}');
     assert.equal(job.body,"demo");
     await frame.getByText("API connected").waitFor();
