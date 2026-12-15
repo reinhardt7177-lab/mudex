@@ -50,11 +50,17 @@ module.exports=async(page,agent,key,prepare)=>{
     assert.equal((await api({reply:{id:job.id,status:200,type,body}})).status,200);
     return job;
   };
-  const html='<h1>Lab</h1><button onclick="test()">Run</button><script>async function test(){let r=await fetch("/api/test",{method:"POST",body:"demo"});document.body.append((await r.json()).answer)}</script>';
-  const open=async p=>{
+  const html='<h1>Lab</h1><button onclick="test(this)">Run</button><script>async function test(button){button.textContent="Sending";let r=await fetch("/api/test",{method:"POST",body:"demo"});document.body.append((await r.json()).answer)}</script>';
+  const open=async(p,keyboard=false)=>{
     await send("/","text/html",html);
+    await p.waitForSelector(".spacePanel[open]:not([aria-busy]) .cloudBody:not([inert]) #privateFrame");
     const frame=p.frameLocator("#privateFrame");
-    await frame.getByText("Run",{exact:true}).click();
+    const run=frame.getByRole("button",{name:"Run",exact:true});
+    await run.waitFor();
+    // Confirm the app sent its request before asking the independent runner to collect it.
+    const sent=p.waitForRequest(req=>req.url().endsWith("/space/account")&&req.method()==="POST"&&req.postDataJSON().path==="/api/test");
+    await Promise.all([sent,keyboard?run.press("Enter"):run.click()]);
+    await frame.getByText("Sending",{exact:true}).waitFor();
     const job=await send("/api/test","application/json",'{"answer":"API connected"}');
     assert.equal(job.body,"demo");
     await frame.getByText("API connected").waitFor();
@@ -76,9 +82,13 @@ module.exports=async(page,agent,key,prepare)=>{
   const external=await page.context().browser().newPage();
   external.setDefaultTimeout(8000);
   await external.route("https://mumu-visit-counter.**",r=>r.abort());
-  await prepare(external);
-  await external.goto(address);
+  await prepare(external,address);
   await external.fill("#accountKey",key,{timeout:4000});
+  await external.click("#loginAccount");
+  await open(external,true);
+  // A full reload must drop the personal key but keep the owner-only route.
+  await external.reload();
+  await external.fill("#accountKey",key);
   await external.click("#loginAccount");
   await open(external);
   await page.click("#stopServer");

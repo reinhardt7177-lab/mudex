@@ -57,7 +57,7 @@ async function main() {
     };
     const prod="https://mudex.mumuworld.com";
     const base=process.env.MUDEX_SITE||("http://127.0.0.1:"+server.address().port);
-    async function prepare(p){
+    async function prepare(p,address=base){
       p.on("dialog",d=>d.accept());
       await p.route("**/status",r=>r.fulfill({json:{models:["gpt-6.1-terra"],remaining_usd:5,budget_usd:5}}));
       await p.route("**/space/account",async r=>{
@@ -66,7 +66,7 @@ async function main() {
         return r.fulfill({status:response.status,json:await response.json()});
       });
       await p.addInitScript(()=>{if(window===top)localStorage.setItem("mudex.settings",JSON.stringify({code:"test"}));});
-      await p.goto(base);
+      await p.goto(address);
       await p.waitForSelector(".start");
     }
     await prepare(page);
