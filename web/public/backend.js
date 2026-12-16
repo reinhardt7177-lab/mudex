@@ -3,6 +3,7 @@ import { verifyChanges } from "./repair.js";
 // 웹판 백엔드: PC판 로컬 서버(app/server.mjs)가 하던 일을 브라우저 안에서 한다.
 // 화면(app.js)은 그대로 /api/… 를 부르고, 여기서 그 요청을 받아 처리한다(fetch·EventSource를 가로챈다).
 // 프로젝트 파일은 OPFS, 설정·토큰은 localStorage.
+import {clearIdentity} from "./session.js";
 import { Workspace, listProjects, kindOf, loadLocals, pickLocalFolder, grantLocal, localPermission, locals, canPickFolder, projectsDir, forgetLocal } from "./opfs.js";
 await loadLocals();
 import { McpClient } from "./mcp-client.js";
@@ -126,6 +127,11 @@ async function listFiles(id) {
 
 // ---------- 에이전트 실행 ----------
 const running = new Map();
+export function stopSession(){
+  clearIdentity(settings);
+  for(const {ac} of running.values())ac.abort();
+  document.dispatchEvent(new Event("mudex-account"));
+}
 export const activeRuns=()=>Array.from(running,([id,r])=>({id,waiting:r.asks.size>0}));
 async function startRun(id, text, imageModel, images, autoFix) {
   const w = ws(id);
@@ -231,7 +237,7 @@ const routes = [
     const c = String((await body(init)).code ?? "").trim().toUpperCase();
     const r = await relayStatus(c, relay()).catch((e) => ({ ok: false, body: { error: { message: e.message } } }));
     if (!r.ok) return J({ error: r.body.error?.message ?? "코드를 확인하지 못했습니다." }, 400);
-    settings.code = c; saveSettings(); return J({ ok: true, relay: r.body });
+    clearIdentity(settings); settings.code = c; saveSettings(); return J({ ok: true, relay: r.body });
   }],
   ["POST", /^\/api\/join$/, async (u, init) => {
     const b = await body(init);
@@ -243,7 +249,7 @@ const routes = [
     settings.code = j.code; settings.name = String(b.name).trim(); settings.cohort = j.cohort; saveSettings();
     return J({ ok: true, cohort: j.cohort, again: !!j.again });
   }],
-  ["POST", /^\/api\/leave$/, async () => { delete settings.code; delete settings.cohort; saveSettings(); return J({ ok: true }); }],
+  ["POST", /^\/api\/leave$/, async () => { stopSession(); saveSettings(); return J({ ok: true }); }],
   ["POST", /^\/api\/settings$/, async (u, init) => {
     const b = await body(init);
     if (b.approval) settings.approval = b.approval === "auto" ? "auto" : "ask";

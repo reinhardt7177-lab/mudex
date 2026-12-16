@@ -45,6 +45,7 @@ jobs:
           node web/image-generation-check.cjs "$pw" "$chrome"
           node web/image-download-check.cjs "$pw" "$chrome"
           node web/video-download-check.cjs "$pw" "$chrome" "$RUNNER_TEMP/sample.mp4"
+          node web/session-check.cjs "$pw" "$chrome"
           node web/teacher-currency-check.cjs "$pw" "$chrome"
   static-build:
     if: github.event_name != 'pull_request'

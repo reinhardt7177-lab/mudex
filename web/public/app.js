@@ -2,7 +2,8 @@ import {setupSpace} from "./space-ui.js";
 import {showAudit} from "./audit.js";
 import {validPath} from "./paths.js";
 import {diffView, totalCost} from "./versions.js";
-import {activeRuns,projectHistory, reviseProject} from "./backend.js";
+import {bindLogout} from "./session.js";
+import {stopSession,activeRuns,projectHistory, reviseProject} from "./backend.js";
 import { mountPreview, phaserIterationFix } from "./preview.js";
 import { setupCloud } from "./cloud-ui.js";
 // 무덱스 화면(웹판). /api와 실시간 이벤트는 backend.js가 브라우저 안에서 받아 처리한다.
@@ -32,7 +33,10 @@ function toast(msg, ms = 2600) {
 
 
 // 선 아이콘 한 벌(16px, 1.6 선). 이모지·색 상자 대신 쓴다.
+const logout=bindLogout(stopSession);
 const ICON_PATHS = {
+  training:'<path d="m2 9 10-5 10 5-10 5L2 9zM6 11v5q6 5 12 0v-5M22 9v7"/>',
+  signout:'<path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M9 12h12m-5-5 5 5-5 5"/>',
   publish:'<path d="M12 16V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/>',
   cloud: '<path d="M6 18a4.5 4.5 0 0 1-.7-8.94A6.5 6.5 0 0 1 18 10a4 4 0 0 1 0 8z"/>',
   branch: '<circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M6 7.5v9M18 7.5c0 7-12 2-12 9"/>',
@@ -277,7 +281,13 @@ function renderSide() {
       : `<div class="conn-row"><span class="led"></span><span>강사 코드</span><span class="v">$${(rl?.remaining_usd ?? 0).toFixed(2)} 남음</span>
          <div class="meter"><i style="width:${rl ? (rl.remaining_usd / rl.budget_usd) * 100 : 0}%;background:var(--mint)"></i></div></div>
          <div class="conn-foot"><span class="mono">${esc(st.code_hint)}</span><span>${rl?.expires_at ? new Date(rl.expires_at).toLocaleDateString("ko-KR", { month: "numeric", day: "numeric" }) + "까지" : ""}</span></div>`;
-  $("#conn").innerHTML = (room === "video" ? hfRow : "") + codeRow;
+  const instructor=st?.code_set&&rl&&!rl.error&&!rl.cohort;
+  const account=st?.code_set?`<div class="accountActions">
+    ${instructor?`<a href="/admin" target="_blank" rel="noopener noreferrer" title="새 탭에서 강사 비밀번호로 연수 관리 열기">${icon("training")}연수 관리</a>`:""}
+    <button type="button" id="logout">${icon("signout")}로그아웃</button>
+  </div>`:"";
+  $("#conn").innerHTML = (room === "video" ? hfRow : "") + codeRow + account;
+  $("#logout")?.addEventListener("click",logout);
   $("#hfLogin")?.addEventListener("click", () => openConnectors());
   $("#hfOut")?.addEventListener("click", async () => { await api("POST", "/api/hf/logout").catch(() => {}); toast("힉스필드 연결을 끊었어요."); refreshState(); });
   $("#setCode")?.addEventListener("click", () => showEntry());
@@ -1302,6 +1312,7 @@ async function openFolder() {
 // 입장 화면: 연수 코드 + 이름. QR 주소(?j=연수코드)로 오면 연수 코드가 미리 채워진다.
 function showEntry(message) {
   if ($("#entry")) return;
+  $(".app").inert=true;
   const q = new URLSearchParams(location.search);
   const pre = (q.get("j") ?? "").toUpperCase();
   const el = document.createElement("div");
@@ -1325,7 +1336,7 @@ function showEntry(message) {
       <div class="entry-msg" id="eMsg" role="alert"></div>
       <button class="btn pri entry-go" type="submit">들어가기</button>
     </form>
-    <a class="entry-teacher" href="/admin">강사 관리 화면 ↗</a></section>
+    <a class="entry-teacher" href="/admin">강사 로그인 · 연수 관리 ↗</a></section>
   </div>`;
   document.body.append(el);
   const code = $("#eCode"), name = $("#eName");
@@ -1341,6 +1352,7 @@ function showEntry(message) {
       const r = await api("POST", "/api/join", { entry_code: code.value, name: name.value });
       history.replaceState(null, "", location.pathname);
       el.remove();
+      $(".app").inert=false;
       await refreshState();
       toast(r.again ? `다시 오셨네요, ${name.value.trim()} 선생님.` : `${r.cohort.name}에 들어왔어요.`, 3500);
     } catch (err) { $("#eMsg").textContent = err.message; btn.disabled = false; btn.textContent = "들어가기"; }
@@ -1468,7 +1480,7 @@ renderSend();
 const stReady = refreshState().then(() => {
   const rl = S.st?.relay;
   if (!S.st?.code_set || new URLSearchParams(location.search).has("j")) showEntry();
-  else if (rl?.error && /폐기|만료|끝났/.test(rl.error)) { api("POST", "/api/leave"); showEntry("연수가 끝났어요. 새 연수 코드로 들어와 주세요."); }
+  else if (rl?.error && /폐기|만료|끝났/.test(rl.error)) { S.st=null; renderSide(); api("POST", "/api/leave"); showEntry("연수가 끝났어요. 새 연수 코드로 들어와 주세요."); }
 });
 if (S.jobId) await openJob(S.jobId); else { renderEmpty(); renderRight(); }
 await stReady;

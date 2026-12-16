@@ -1,5 +1,6 @@
 // 무덱스 강사 화면: 공용 비밀번호로 들어와 연수를 만들고, 연수 코드·QR을 띄우고, 연수생을 보고, 끝나면 폐기한다.
 // 비밀번호는 이 탭(sessionStorage)에만 두고, 서버는 해시로만 비교한다.
+import {bindLogout} from "./session.js";
 const RELAY = "https://nqspbiprvsbjluqpjvpo.supabase.co/functions/v1/mudex-relay";
 const SITE = location.origin;
 const $ = (s, el = document) => el.querySelector(s);
@@ -14,6 +15,7 @@ const md = (d) => new Date(d).toLocaleDateString("ko-KR", { month: "numeric", da
 const ago = (d) => { if (!d) return "—"; const s = (Date.now() - new Date(d)) / 1000; return s < 60 ? "방금" : s < 3600 ? `${Math.floor(s / 60)}분 전` : s < 86400 ? `${Math.floor(s / 3600)}시간 전` : md(d); };
 let PW = sessionStorage.getItem("mudex.teacher") ?? "";
 let selected = null, timer = null;
+const logout=bindLogout(()=>{PW="";selected=null;clearInterval(timer);});
 
 async function T(method, path, body) {
   const r = await fetch(RELAY + path, { method, headers: { "x-admin-password": PW, "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
@@ -22,14 +24,19 @@ async function T(method, path, body) {
   if (!r.ok) throw new Error(j.error?.message ?? `오류 ${r.status}`);
   return j;
 }
-const qrSvg = (text, cell = 6) => { const q = qrcode(0, "M"); q.addData(text); q.make(); return q.createSvgTag({ cellSize: cell, margin: 0, scalable: true }); };
+const qrSvg = (text, cell = 6) => {
+  if(typeof window.qrcode!=="function")return '<span class="qrNotice" data-address="'+esc(text)+'">QR을 불러올 수 없습니다. 연수 코드를 이용하세요.</span>';
+  const q = window.qrcode(0, "M"); q.addData(text); q.make(); return q.createSvgTag({ cellSize: cell, margin: 0, scalable: true }); };
+document.querySelector("#qrScript")?.addEventListener("load",()=>{
+  for(const node of document.querySelectorAll(".qrNotice"))node.outerHTML=qrSvg(node.dataset.address);
+});
 const joinUrl = (c) => `${SITE}/?j=${c.entry_code}`;
 
 // ---------- 로그인 ----------
 function renderLogin(msg = "") {
   clearInterval(timer);
   $("#app").innerHTML = `<div class="login"><div class="login-card">
-    <div class="mark"></div><h1>무덱스 강사</h1><p class="sub">강사 비밀번호를 넣어 주세요.</p>
+    <div class="mark"></div><h1>강사 로그인</h1><p class="sub">연수 관리를 위해 강사 비밀번호를 넣어 주세요.</p>
     <form id="f"><input id="pw" type="password" autocomplete="current-password" placeholder="비밀번호" aria-label="강사 비밀번호"><div class="msg" role="alert">${esc(msg)}</div><button class="btn pri" type="submit">들어가기</button></form>
     <a class="back" href="/">무덱스로</a></div></div>`;
   $("#pw").focus();
@@ -45,10 +52,10 @@ function renderLogin(msg = "") {
 async function renderHome() {
   $("#app").innerHTML = `<div class="shell">
     <header class="top"><div class="brand"><div class="mark sm"></div><b>무덱스 강사</b></div><span class="sp"></span>
-      <button class="btn" id="useMudex">무덱스 열기(강사용)</button><button class="btn ghost" id="lock">잠그기</button></header>
+      <button class="btn" id="useMudex">작업실 열기</button><button class="btn ghost" id="lock" title="강사 관리 화면만 잠그기">잠그기</button><button class="btn ghost" id="adminLogout">로그아웃</button></header>
     <div class="body">
       <section class="left">
-        <h1>연수</h1>
+        <h1>연수 관리</h1>
         <form class="new" id="newF">
           <label>연수 이름<input id="nName" value="광주 AI·SW 2기 · ${md(new Date())}" maxlength="40"></label>
           <div class="two">
@@ -64,8 +71,18 @@ async function renderHome() {
     </div></div>`;
   const end = new Date(); end.setHours(Math.max(end.getHours() + 3, 17), 30, 0, 0);
   $("#nEnds").value = new Date(end - end.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-  $("#lock").onclick = () => { PW = ""; sessionStorage.removeItem("mudex.teacher"); renderLogin(); };
-  $("#useMudex").onclick = async () => { const w = window.open("about:blank", "_blank"); try { const { code } = await T("POST", "/teacher/self-code"); w.location.href = `${SITE}/?code=${encodeURIComponent(code)}`; } catch (e) { w.close(); alert(e.message); } };
+  $("#adminLogout").onclick = logout;
+  $("#lock").onclick = () => {
+    PW="";selected=null;
+    sessionStorage.removeItem("mudex.teacher");
+    renderLogin();
+  };
+  $("#useMudex").onclick = async () => { const w = window.open("about:blank", "_blank");
+    if(!w)return alert("작업실을 열려면 팝업을 허용해 주세요.");
+    w.opener=null;w.sessionStorage.removeItem("mudex.teacher");
+    try { const { code } = await T("POST", "/teacher/self-code");
+      if(!PW){w.close();return;}
+      w.location.href = `${SITE}/?code=${encodeURIComponent(code)}`; } catch (e) { w.close(); alert(e.message); } };
   $("#newF").onsubmit = async (e) => {
     e.preventDefault();
     const b = $("#nBudget").value.trim();
@@ -76,6 +93,7 @@ async function renderHome() {
   };
   await loadList();
   if (selected) await loadDetail();
+  if(!PW||!$("#list"))return;
   clearInterval(timer);
   timer = setInterval(() => { if (document.visibilityState === "visible") { loadList(); if (selected) loadDetail(true); } }, 10000);
 }
@@ -83,6 +101,7 @@ async function renderHome() {
 async function loadList() {
   let j;
   try { j = await T("GET", "/teacher/cohorts"); } catch (e) { return PW ? ($("#list").innerHTML = `<div class="err">${esc(e.message)}</div>`) : renderLogin(e.message); }
+  if(!PW||!$("#list"))return;
   const rows = j.cohorts;
   if (!selected && rows.find((c) => c.open)) selected = rows.find((c) => c.open).id;
   $("#list").innerHTML = rows.length ? rows.map((c) => `<button class="row ${c.id === selected ? "on" : ""}" data-id="${c.id}">
@@ -94,7 +113,8 @@ async function loadList() {
 
 async function loadDetail(quiet) {
   let j;
-  try { j = await T("GET", `/teacher/cohorts/${selected}`); } catch (e) { if (!quiet) $("#detail").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  try { j = await T("GET", `/teacher/cohorts/${selected}`); } catch (e) { if(!PW)return renderLogin(e.message); if (!quiet&&$("#detail")) $("#detail").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  if(!PW||!$("#detail")||j.cohort.id!==selected)return;
   const c = j.cohort, t = j.trainees;
   const spent = t.reduce((s, x) => s + x.spent, 0);
   const remaining = c.budget_usd == null ? null : Math.max(0, c.budget_usd - spent);

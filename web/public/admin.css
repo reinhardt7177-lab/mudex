@@ -134,3 +134,19 @@ label { display: grid; gap: 6px; font-size: 12px; font-weight: 500; color: var(-
 /* 한국어 줄바꿈, 폰에서 상세로 내려갈 때 머리줄에 가리지 않게 */
 body { word-break: keep-all; overflow-wrap: anywhere; }
 .right, .right h2 { scroll-margin-top: 72px; }
+
+.qrNotice {display:grid;place-items:center;text-align:center;height:100%;font-size:14px;line-height:1.6;color:#474753}
+@media(max-width:520px){
+  .top {flex-wrap:wrap;padding:10px 12px;gap:6px}
+  .top .btn {font-size:12px;padding-inline:9px;min-height:38px}
+  .brand {gap:6px;font-size:13px}
+  .left {padding:20px 16px}
+  .acts {flex-wrap:wrap}
+}
+
+@media(max-width:420px){
+  .top .brand {width:100%}
+  .top .sp {display:none}
+  .top #useMudex {margin-right:auto}
+  .right,.right h2 {scroll-margin-top:104px}
+}
