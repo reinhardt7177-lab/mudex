@@ -1,3 +1,4 @@
+import {mediaRoot,current,scoped} from "./account.js";
 import {setupSpace} from "./space-ui.js";
 import {showAudit} from "./audit.js";
 import {validPath} from "./paths.js";
@@ -18,8 +19,8 @@ const fmtS = (s) => (s == null ? "" : `${Number(s).toFixed(s % 1 ? 3 : 0)}s`);
 const USD_KRW_RATE = 1335; // 표시용 참고 환율, 2026-11-16 기준
 const krw = (usd) => `약 ${Math.round((usd ?? 0) * USD_KRW_RATE).toLocaleString("ko-KR")}원`;
 const enc = (rel) => rel.split("/").map(encodeURIComponent).join("/");
-const fileUrl = (rel) => `/f/${encodeURIComponent(S.jobId)}/${enc(rel)}`;
-const thumbUrl = (rel) => `/thumb/${encodeURIComponent(S.jobId)}/${enc(rel)}`;
+const fileUrl = (rel) => `${mediaRoot}/f/${encodeURIComponent(S.jobId)}/${enc(rel)}`;
+const thumbUrl = (rel) => `${mediaRoot}/thumb/${encodeURIComponent(S.jobId)}/${enc(rel)}`;
 const api = async (method, url, body) => {
   const r = await fetch(url, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
   const j = await r.json().catch(() => ({}));
@@ -72,11 +73,11 @@ const ICON_PATHS = {
 };
 const icon = (k, size = 16) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[k] ?? ""}</svg>`;
 
-const S = { st: null, jobId: new URLSearchParams(location.search).get("job") ?? localStorage.getItem("mudex.job"), job: null, es: null, tab: "preview", cards: new Map(), plan: null, runCost: 0, gens: new Map(), sheet: null, verify: null, running: false, lastTrimCard: null, term: [], previewFile: null };
+const S = { st: null, jobId: new URLSearchParams(location.search).get("job") ?? localStorage.getItem(scoped("job")), job: null, es: null, tab: "preview", cards: new Map(), plan: null, runCost: 0, gens: new Map(), sheet: null, verify: null, running: false, lastTrimCard: null, term: [], previewFile: null };
 
 // ---------- 왼쪽 ----------
 // 프로젝트 줄의 ⋯ 메뉴: 대화 지우기(파일은 남김) · 프로젝트 삭제
-let room = S.jobId ? roomFor(S.jobId) : localStorage.getItem("mudex.room") === "video" ? "video" : "code";
+let room = S.jobId ? roomFor(S.jobId) : localStorage.getItem(scoped("room")) === "video" ? "video" : "code";
 const context = setupContext(() => room, modal,()=>S.job,fileBlob);
 const drafts = new Map();
 const prompts = {
@@ -93,7 +94,7 @@ const prompts = {
 };
 function paintRoom() {
   const video = room === "video";
-  localStorage.setItem("mudex.room", room);
+  localStorage.setItem(scoped("room"), room);
   document.body.dataset.studio = room;
   document.body.classList.toggle("home", !S.jobId);
   for (const button of document.querySelectorAll("[data-room]")) {
@@ -132,10 +133,10 @@ async function switchRoom(next, target) {
   S.job = S.jobId = S.plan = null;
   S.running=false;renderSend();
   S.runCost = 0;
-  localStorage.removeItem("mudex.job");
+  localStorage.removeItem(scoped("job"));
   room = next;
   $("#jobSearch").value = "";
-  const last = target === null ? null : target || localStorage.getItem("mudex.last." + room);
+  const last = target === null ? null : target || localStorage.getItem(scoped("last."+room));
   if (last && roomFor(last) === room && S.st?.jobs.some(j => j.id === last)) return openJob(last);
   changeDraft("home:" + room);
   paintRoom();
@@ -224,10 +225,10 @@ function jobMenu(btn, j) {
       } else {
         if (!confirm(j.local ? `'${j.name}'을 목록에서 뺄까요?\nPC 폴더와 그 안의 파일은 지워지지 않습니다.` : `'${j.name}' 프로젝트를 삭제할까요?\n대화와 파일이 모두 지워지고 되돌릴 수 없습니다. 필요한 파일은 먼저 '프로젝트 내려받기(zip)'로 받아 두세요.`)) return;
         await api("DELETE", `/api/jobs/${id}`);
-        localStorage.removeItem("mudex.room." + j.id);
+        localStorage.removeItem(scoped("room."+j.id));
         drafts.delete("job:" + j.id);
         if (S.jobId === j.id) S.draftKey = null;
-        if (S.jobId === j.id) { S.es?.close(); S.jobId = null; S.job = null; S.running = false; S.plan = null; localStorage.removeItem("mudex.job"); renderPlan(); renderTop(); renderSend(); renderFoot(); }
+        if (S.jobId === j.id) { S.es?.close(); S.jobId = null; S.job = null; S.running = false; S.plan = null; localStorage.removeItem(scoped("job")); renderPlan(); renderTop(); renderSend(); renderFoot(); }
         await refreshState();
         toast(j.local ? "목록에서 뺐어요." : "프로젝트를 삭제했어요.");
       }
@@ -255,7 +256,7 @@ function renderSide() {
   $("#jobs").innerHTML = Object.entries(groups).filter(([, v]) => v.length).map(([k, v]) => `
     <div><div class="group-t">${k}</div>${v.map((j) => `
       <div class="job ${j.id === S.jobId ? "on" : ""}" data-id="${esc(j.id)}">
-        ${j.thumb ? `<img src="/thumb/${encodeURIComponent(j.id)}/${enc(j.thumb)}" alt="">` : `<span class="ph">${icon("folder")}</span>`}
+        ${j.thumb ? `<img src="${mediaRoot}/thumb/${encodeURIComponent(j.id)}/${enc(j.thumb)}" alt="">` : `<span class="ph">${icon("folder")}</span>`}
         <span class="nm">${esc(j.name)}</span>${j.local ? `<span class="tagpc" title="${j.needs_permission ? "다시 허용이 필요한 PC 폴더" : "내 PC 폴더"}">${j.needs_permission ? "허용 필요" : "PC"}</span>` : ""}${badges.has(j.id) ? `<span class="runBadge">${badges.get(j.id)}</span>` : ""}
         <button class="jmore" data-more title="작업실 이동·대화 지우기·삭제" aria-label="${esc(j.name)} 더 보기" aria-haspopup="menu">⋯</button>
       </div>`).join("")}</div>`).join("") || `<div class="muted" style="padding:0 10px">${query ? "검색 결과가 없어요." : "아직 작업이 없어요."}</div>`;
@@ -277,7 +278,8 @@ function renderSide() {
       ? `<div class="conn-row"><span class="led warn"></span><span>연수</span><span class="act" id="setCode">다시 들어가기</span></div><div class="conn-foot"><span style="color:var(--amber)">${esc(rl.error)}</span></div>`
       : !rl ? `<div class="conn-row"><span class="led off"></span><span>연수</span><span class="v" style="color:var(--muted);font-weight:400">확인 중</span></div>`
       : rl.cohort ? `<div class="conn-row"><span class="led"></span><span>연수</span><span class="v">${esc(rl.cohort.name)}</span></div>
-         <div class="conn-foot"><span>${esc(rl.trainee_name ?? st.name ?? "")}</span><span>${new Date(rl.cohort.ends_at).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })}까지</span></div>`
+         <div class="conn-foot"><span>${esc(rl.trainee_name ?? st.name ?? "")}</span><span>${new Date(rl.cohort.ends_at).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })}까지</span></div>
+         <div class="conn-foot"><span>내 사용액 $${Number(rl.spent_usd??0).toFixed(2)}</span><span>$${Number(rl.remaining_usd??0).toFixed(2)} 남음</span></div>`
       : `<div class="conn-row"><span class="led"></span><span>강사 코드</span><span class="v">$${(rl?.remaining_usd ?? 0).toFixed(2)} 남음</span>
          <div class="meter"><i style="width:${rl ? (rl.remaining_usd / rl.budget_usd) * 100 : 0}%;background:var(--mint)"></i></div></div>
          <div class="conn-foot"><span class="mono">${esc(st.code_hint)}</span><span>${rl?.expires_at ? new Date(rl.expires_at).toLocaleDateString("ko-KR", { month: "numeric", day: "numeric" }) + "까지" : ""}</span></div>`;
@@ -437,7 +439,16 @@ function renderEvent(e, live) {
     case "plan": S.plan = e; renderPlan(); break;
     case "screen_test": if(live&&S.tab==="audit")renderRight(); break;
     case "verification": addEl(`<div class="audit"><b>${esc(e.text)}</b><button class="btn ghost" data-open-audit>검사 보기</button>${(e.issues??[]).slice(0,3).map(i=>`<div>${esc(i)}</div>`).join("")}</div>`); break;
-    case "cost": S.runCost += Number(e.cost_usd) || 0; if (e.remaining_usd != null && S.st?.relay) S.st.relay.remaining_usd = e.remaining_usd; renderFoot(); break;
+    case "cost": {
+      S.runCost += Number(e.cost_usd) || 0;
+      const balance=S.st?.relay;
+      if(live&&e.remaining_usd!=null&&balance&&!balance.error){
+        balance.remaining_usd=e.remaining_usd;
+        if(balance.budget_usd!=null)balance.spent_usd=Math.max(0,balance.budget_usd-e.remaining_usd);
+        renderSide();
+      }
+      renderFoot(); break;
+    }
     case "tool_call": renderToolCall(e); break;
     case "tool_result": renderToolResult(e); updGroup(S.cards.get(e.id)?.card?.closest(".tgroup")); break;
     case "ask": renderAsk(e, live); break;
@@ -1223,9 +1234,9 @@ async function openJob(id) {
   document.body.classList.remove("drawer");
   clearTimeout(S.fcT);
   changeDraft("job:" + id);
-  localStorage.setItem("mudex.last." + room, id);
+  localStorage.setItem(scoped("last."+room), id);
   $("#jobSearch").value = "";
-  S.jobId = id; localStorage.setItem("mudex.job", id);
+  S.jobId = id; localStorage.setItem(scoped("job"), id);
   S.job = null; S.running=false;renderSend();
   paintRoom(); renderSide(); renderTop();
   $("#feed").replaceChildren();
@@ -1237,7 +1248,7 @@ async function openJob(id) {
   catch (e) {
     if (seq !== S.openSeq) return;
     if (/다시 허용/.test(e.message)) return renderNeedPermission(id);
-    S.jobId = null; localStorage.removeItem("mudex.job"); renderEmpty(); return;
+    S.jobId = null; localStorage.removeItem(scoped("job")); renderEmpty(); return;
   }
   S.job = j; S.running = j.running;
   $("#feed").innerHTML = `<div class="col"></div>`;
@@ -1328,11 +1339,12 @@ function showEntry(message) {
     <section class="entryFields">
     <img src="mark.svg" width="42" height="42" alt="">
     <h1 id="entryT">무덱스 시작하기</h1>
-    <p class="entry-sub">연수 코드와 이름으로 작업실에 들어가세요.</p>
+    <p class="entry-sub">처음이라면 개인 비밀번호를 정하세요. 다시 입장할 때 같은 이름과 비밀번호를 사용하세요.</p>
     ${message ? `<p class="entry-note">${esc(message)}</p>` : ""}
     <form id="entryForm" autocomplete="off">
       <label>연수 코드<input id="eCode" inputmode="latin" maxlength="8" value="${esc(pre)}" placeholder="화면의 6자리" autocapitalize="characters" spellcheck="false"></label>
-      <label>이름<input id="eName" maxlength="20" value="${esc(S.st?.name ?? "")}" placeholder="예) 김민지"></label>
+      <label>이름<input id="eName" maxlength="20" placeholder="예) 김민지"></label>
+      <label>개인 비밀번호<input id="ePassword" type="password" maxlength="128" autocomplete="off" placeholder="8자 이상"></label>
       <div class="entry-msg" id="eMsg" role="alert"></div>
       <button class="btn pri entry-go" type="submit">들어가기</button>
     </form>
@@ -1347,14 +1359,12 @@ function showEntry(message) {
     $("#eMsg").textContent = "";
     if (!code.value.trim()) return ($("#eMsg").textContent = "연수 코드를 넣어 주세요.");
     if (!name.value.trim()) return ($("#eMsg").textContent = "이름을 넣어 주세요.");
+    const password=$("#ePassword").value;
+    if(password.trim().length<8)return ($("#eMsg").textContent="비밀번호를 8자 이상 입력하세요.");
     const btn = $(".entry-go"); btn.disabled = true; btn.textContent = "들어가는 중…";
     try {
-      const r = await api("POST", "/api/join", { entry_code: code.value, name: name.value });
-      history.replaceState(null, "", location.pathname);
-      el.remove();
-      $(".app").inert=false;
-      await refreshState();
-      toast(r.again ? `다시 오셨네요, ${name.value.trim()} 선생님.` : `${r.cohort.name}에 들어왔어요.`, 3500);
+      await api("POST", "/api/join", { entry_code: code.value, name: name.value, password });
+      location.replace(location.pathname);
     } catch (err) { $("#eMsg").textContent = err.message; btn.disabled = false; btn.textContent = "들어가기"; }
   };
 }
@@ -1364,7 +1374,12 @@ async function takeCodeFromUrl() {
   const c = q.get("code");
   if (!c) return false;
   history.replaceState(null, "", location.pathname);
-  try { await api("POST", "/api/code", { code: c }); return true; } catch { return false; }
+  try {
+    await api("POST", "/api/code", { code: c });
+    if(current())return false;
+    location.replace(location.pathname);
+  } catch(err) { showEntry(err.message); }
+  return true;
 }
 
 // ---------- 묶기 ----------
@@ -1398,13 +1413,13 @@ document.querySelectorAll(".tab").forEach(t => {
 });
 
 // 웹판은 이 창이 곧 작업 엔진이라, 작업 중에 새로 고치거나 닫으면 작업이 끊긴다. 브라우저 확인 창으로 한 번 묻는다
-window.addEventListener("beforeunload", (e) => { if (activeRuns().length) { e.preventDefault(); e.returnValue = ""; } });
+window.addEventListener("beforeunload", (e) => { if (current() && activeRuns().length) { e.preventDefault(); e.returnValue = ""; } });
 
 // 그림이 서비스 워커로 안 열리면(내 PC 폴더 등) 화면이 파일을 직접 읽어 다시 붙인다
 document.addEventListener("error", async (e) => {
   const el = e.target;
   if (!(el instanceof HTMLImageElement) || el.dataset.fb) return;
-  const m = new URL(el.src, location.href).pathname.match(/^\/(f|thumb)\/([^/]+)\/(.+)$/);
+  const m = new URL(el.src, location.href).pathname.slice(mediaRoot.length).match(/^\/(f|thumb)\/([^/]+)\/(.+)$/);
   if (!m || (m[1] === "thumb" && !/\.(png|jpe?g|webp|gif|svg)$/i.test(m[3]))) return;
   el.dataset.fb = "1";
   try { el.src = URL.createObjectURL(await fileBlob(decodeURIComponent(m[2]), m[3].split("/").map(decodeURIComponent).join("/"))); } catch {}
@@ -1474,14 +1489,20 @@ ges.onmessage = (m) => {
   if (e.type === "jobs_changed") { refreshState(); if (S.jobId && !e.id) refreshJob(); }
 };
 
-// 작업 화면은 상태 조회(중계 서버·힉스필드)를 기다리지 않고 먼저 띄운다
-await takeCodeFromUrl();
-renderSend();
-const stReady = refreshState().then(() => {
-  const rl = S.st?.relay;
-  if (!S.st?.code_set || new URLSearchParams(location.search).has("j")) showEntry();
-  else if (rl?.error && /폐기|만료|끝났/.test(rl.error)) { S.st=null; renderSide(); api("POST", "/api/leave"); showEntry("연수가 끝났어요. 새 연수 코드로 들어와 주세요."); }
-});
-if (S.jobId) await openJob(S.jobId); else { renderEmpty(); renderRight(); }
-await stReady;
-// 연수 코드가 없으면 입장 화면을 띄운다(위 시작 순서)
+// 새 계정은 새 문서에서 시작한다. 이전 계정의 대화 캐시를 재사용하지 않는다.
+if(new URLSearchParams(location.search).has("j"))showEntry();
+else if(!await takeCodeFromUrl()){
+  renderSend();
+  const stReady = refreshState().then(async () => {
+    const rl = S.st?.relay;
+    if (!S.st?.code_set) showEntry();
+    else if (rl?.error && /폐기|만료|끝났/.test(rl.error)) {
+      S.st=null; renderSide();
+      await api("POST", "/api/leave");
+      location.replace(location.pathname);
+    }
+  });
+  if (current()&&S.jobId) await openJob(S.jobId);
+  else { renderEmpty(); renderRight(); }
+  await stReady;
+}

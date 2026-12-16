@@ -25,8 +25,16 @@ async function main(){
       const headers={"access-control-allow-origin":"*","access-control-allow-methods":"GET, POST, OPTIONS","access-control-allow-headers":"*"};
       if(req.method()==="OPTIONS")return r.fulfill({headers,status:204});
       const ok=json=>r.fulfill({headers,json});
-      if(url.pathname.endsWith("/status"))return ok(req.headers().authorization==="Bearer student"?{cohort,trainee_name:"테스트"}:{remaining_usd:48,budget_usd:50,cohort:null});
-      if(url.pathname.endsWith("/join"))return ok({code:"student",cohort});
+      if(url.pathname.endsWith("/status")){
+        const code=req.headers().authorization?.slice(7);
+        return ok(code==="MDX-DEMO"?{remaining_usd:48,budget_usd:50,cohort:null}:
+          {cohort,trainee_name:code,spent_usd:code==="A"?1.23:0.45,remaining_usd:code==="A"?3.77:4.55,budget_usd:5});
+      }
+      if(url.pathname.endsWith("/join")){
+        const b=req.postDataJSON();
+        if(b.password!=="test-pwd-"+b.name||b.device_id)return r.fulfill({headers,status:403,json:{error:{message:"비밀번호 확인"}}});
+        return ok({code:b.name,cohort,participant_id:"participant-"+b.name});
+      }
       if(url.pathname.endsWith("/teacher/self-code"))return ok({code:"MDX-DEMO"});
       if(url.pathname.endsWith("/teacher/login"))return ok({ok:true});
       if(url.pathname.endsWith("/teacher/cohorts"))return ok({cohorts:[cohort]});
@@ -81,9 +89,16 @@ async function main(){
     await Promise.all([p.waitForSelector("#entry"),other.waitForSelector("#entry"),admin.waitForSelector("#pw")]);
     assert.equal(await admin.evaluate(()=>sessionStorage.getItem("mudex.teacher")),null);
     assert(await p.evaluate(()=>!sessionStorage.getItem("mudex.mcp.demo.token")&&!JSON.parse(localStorage.getItem("mudex.settings")).code&&localStorage.getItem("mudex.room.sample")==="code"));
-    await p.fill("#eCode","ABC123");await p.fill("#eName","테스트");
-    await p.click("#entryForm button");
-    await p.waitForSelector("#entry",{state:"detached"});
+    const signIn=async (name,password="test-pwd-"+name)=>{
+      await p.fill("#eCode","ABC123");await p.fill("#eName",name);
+      assert.equal(await p.locator("#ePassword").count(),1,"Participant password is required");
+      await p.fill("#ePassword",password);
+      await p.click("#entryForm button");
+      if(password!=="test-pwd-"+name){await p.getByText("비밀번호 확인",{exact:true}).waitFor();return;}
+      await p.waitForSelector("#logout",{state:"attached"});
+    };
+    await shot(p,"entry");
+    await signIn("A");
     await p.click("#showSide");
     await logout.waitFor();
     assert.equal(await manage.count(),0);
@@ -92,6 +107,50 @@ async function main(){
     await p.waitForSelector("#entry");
     assert.equal(await p.inputValue("#eName"),"");
     assert.equal(await p.inputValue("#eCode"),"");
+    await p.setViewportSize({width:1366,height:820});
+    await signIn("A","incorrect");
+    assert.equal(await p.locator(".job").count(),0);
+    await signIn("A");
+    const seed=async owner=>p.evaluate(async owner=>{
+      const {Workspace}=await import("/opfs.js");
+      const project=new Workspace("shared-name");
+      await project.write("sample.txt",owner+"-file");
+      const raw=await (await project.fileHandle("sample.txt")).getFile();
+      if((await raw.text())===owner+"-file")throw Error("Unencrypted project content");
+      const {saveSource}=await import("/task-sources.js");
+      await saveSource("shared-task",{owner});
+      await project.write(".mudex/events.jsonl",JSON.stringify({type:"user",text:owner+"-private-message"})+"\n");
+    },owner);
+    const signOut=async()=>{
+      p.once("dialog",d=>d.accept());await logout.click();
+      await p.waitForSelector("#entry");
+      assert.equal(await p.locator(".job").count(),0);
+    };
+    const check=async owner=>{
+      await p.reload();
+      await p.locator('.job[data-id="shared-name"]').click();
+      await p.getByText(owner+"-private-message",{exact:true}).waitFor();
+      assert.equal(await p.evaluate(async()=>new (await import("/opfs.js")).Workspace("shared-name").readText("sample.txt")),owner+"-file");
+      await p.locator("#conn").getByText(owner==="A"?/1[.]23/:/0[.]45/).first().waitFor();
+      assert(!await p.evaluate(()=>JSON.stringify(localStorage).includes("test-pwd-")));
+    };
+    await seed("A");await check("A");
+    const oldURL=await p.evaluate(async()=>{
+      const {mediaRoot}=await import("/account.js");
+      const url=mediaRoot+"/f/shared-name/sample.txt";
+      if(await (await fetch(url)).text()!=="A-file")throw Error("Media must be readable to owner");
+      return url;
+    });
+    await signOut();await signIn("B");
+    assert.equal(await p.locator(".job").count(),0);
+    assert.equal(await p.evaluate(async()=>(await fetch("/api/jobs/shared-name")).status),404);
+    assert.equal(await p.evaluate(async()=>(await import("/task-sources.js")).readSource("shared-task")),null);
+    await seed("B");await check("B");
+    assert.equal(await p.evaluate(async url=>(await fetch(url)).status,oldURL),404);
+    assert.equal(await p.evaluate(async()=>(await fetch("/f/shared-name/sample.txt")).status),404);
+    await signOut();await signIn("A");await check("A");
+    assert.deepEqual(await p.evaluate(async()=>(await import("/task-sources.js")).readSource("shared-task")),{owner:"A"});
+    await signOut();
     await admin.fill("#pw","mock");
     await admin.click("#f button");
     await admin.waitForSelector("#adminLogout");
@@ -100,7 +159,7 @@ async function main(){
     await admin.waitForSelector("#pw");
     assert.equal(await admin.evaluate(()=>sessionStorage.getItem("mudex.teacher")),null);
     assert.deepEqual(errors,[]);
-    console.log("Instructor management, offline QR fallback, desktop/mobile logout, other tabs and learner re-entry passed");
+    console.log("Teacher controls, logout, learner isolation, protected media, cloud sources, individual costs and re-entry passed");
   }finally{await browser.close();}
 }
 main().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>server.close());

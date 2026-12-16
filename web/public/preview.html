@@ -2,6 +2,8 @@
 <style>body{margin:0}iframe{width:100%;height:100dvh;display:block;border:0}p{position:fixed;inset:0 0 auto;margin:0;padding:12px;background:#602322;color:white;font:14px system-ui}</style>
 <iframe title="웹앱 실행 화면"></iframe><p hidden></p>
 <script type="module">
+import {bindLogout} from "./session.js";
+bindLogout();
 import {loadLocals,listProjects} from "./opfs.js";
 import {mountPreview} from "./preview.js";
 const params=new URLSearchParams(location.search),job=params.get("job"),file=params.get("file");

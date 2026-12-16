@@ -1,14 +1,16 @@
 // File snapshots are isolated from project folders and are never included in project ZIPs.
-const cache=async()=> (await navigator.storage.getDirectory()).getDirectoryHandle("mudex-cloud-inputs",{create:true});
+import {accountDir,seal,unseal} from "./account.js";
+const cache=()=>accountDir("cloud-inputs");
 export async function saveSource(id,value){
   const file=await (await cache()).getFileHandle(id,{create:true});
+  const bytes=await seal(JSON.stringify(value),["source",id]);
   const writer=await file.createWritable();
-  await writer.write(JSON.stringify(value)); await writer.close();
+  await writer.write(bytes); await writer.close();
 }
 export async function readSource(id){
   try{
     const file=await (await cache()).getFileHandle(id);
-    return JSON.parse(await (await file.getFile()).text());
+    return JSON.parse(await (await unseal(await file.getFile(),["source",id])).text());
   }catch(e){if(e.name==="NotFoundError")return null;throw e;}
 }
 export async function forgetSource(id){

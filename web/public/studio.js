@@ -1,3 +1,4 @@
+import {scoped} from "./account.js";
 import {guidePicker} from "./guidance.js";
 const builtins = {
   code: [
@@ -43,7 +44,7 @@ export function setupContext(room, modal,project,blob) {
     }
   });
   $("#skills").onclick = () => {
-    const key = "mudex.skills." + room();
+    const key = scoped("skills."+room());
     let custom = JSON.parse(localStorage.getItem(key) || "[]");
     const d = document.createElement("dialog");
     d.className = "skillPicker";

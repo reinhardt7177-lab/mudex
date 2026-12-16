@@ -37,7 +37,8 @@ async function main() {
       if (process.env.MUDEX_CHECK_VERSION) headers["Cloudflare-Workers-Version-Overrides"] = `mudex-web="${process.env.MUDEX_CHECK_VERSION}"`;
       return route.continue({ headers });
     });
-    await page.goto(origin);
+    await page.goto(origin + "/?code=MDX-DEMO");
+    await page.locator("#logout").waitFor({state:"attached"});
     await page.evaluate(async (base64) => {
       const { Workspace } = await import("/opfs.js");
       const project = new Workspace("태블릿 다운로드 확인");
@@ -48,10 +49,10 @@ async function main() {
         { type: "tool_result", id: "video", name: "higgsfield_clip", ok: true, result: { file, duration: 1 } },
       ];
       await project.write(".mudex/events.jsonl", events.map((event) => JSON.stringify(event)).join("\n"));
-      localStorage.setItem("mudex.job", project.id);
+      localStorage.setItem((await import("/account.js")).scoped("job"), project.id);
     }, video.toString("base64"));
-    await page.goto(origin + "/?code=MDX-DEMO");
-    await page.locator("#logout").waitFor();
+    await page.reload();
+    await page.locator("#logout").waitFor({state:"attached"});
     const button = page.locator(".tool").getByRole("button", { name: "영상 다운로드", exact: true });
     await button.waitFor({ timeout: 12000 });
     await button.click();

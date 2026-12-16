@@ -1,3 +1,4 @@
+import {scoped} from "./account.js";
 // 원격 MCP 클라이언트(웹판): OAuth 2.1(동적 등록 + PKCE) 로그인은 팝업 창으로, 도구 호출은 MCP Streamable HTTP로.
 // 브라우저 직접 호출을 막는 MCP 서버(힉스필드 mcp.higgsfield.ai)는 우리 워커(/proxy)를 거친다. 워커는 넘기기만 하고 저장하지 않는다.
 // 토큰은 이 브라우저의 localStorage에만 둔다(공용 PC면 '연결 끊기'로 지운다).
@@ -30,8 +31,8 @@ const tokens = mk(sessionStorage);
 export class McpClient {
   constructor({ url = HIGGSFIELD_MCP_URL, key = "hf", label = "힉스필드" } = {}) {
     this.url = url; this.label = label;
-    this.tokenKey = `mudex.mcp.${key}.token`;
-    this.clientKey = `mudex.mcp.${key}.client`;
+    this.tokenKey = `mudex.mcp.${scoped(key)}.token`;
+    this.clientKey = scoped("mcp."+key+".client");
     this.session = null; this.nextId = 1; this.pendingLogin = null;
     localStorage.removeItem(this.tokenKey); // 예전 판이 브라우저에 남긴 토큰 정리
   }

@@ -1,3 +1,4 @@
+import {mediaRoot} from "./account.js";
 import {siteType} from "./site-paths.js";
 import {Workspace, mimeOf} from "./opfs.js";
 
@@ -84,7 +85,7 @@ export async function pageDocument(job,path,isolated=false,snapshot=null) {
   const raw=await w.readText(path);
   const html=snapshot&&!raw.trim()?"<body></body>":raw;
   if (!html.trim()) throw Error("HTML 파일이 비어 있어요.");
-  const root=snapshot?new URL("https://preview.invalid/"):new URL("/f/"+encodeURIComponent(job)+"/", location.origin);
+  const root=snapshot?new URL("https://preview.invalid/"):new URL(mediaRoot+"/f/"+encodeURIComponent(job)+"/", location.origin);
   const page=new URL(path.split("/").map(encodeURIComponent).join("/"),root);
   const doc=new DOMParser().parseFromString(html,"text/html");
   if(snapshot){

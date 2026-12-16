@@ -15,7 +15,7 @@ const md = (d) => new Date(d).toLocaleDateString("ko-KR", { month: "numeric", da
 const ago = (d) => { if (!d) return "—"; const s = (Date.now() - new Date(d)) / 1000; return s < 60 ? "방금" : s < 3600 ? `${Math.floor(s / 60)}분 전` : s < 86400 ? `${Math.floor(s / 3600)}시간 전` : md(d); };
 let PW = sessionStorage.getItem("mudex.teacher") ?? "";
 let selected = null, timer = null;
-const logout=bindLogout(()=>{PW="";selected=null;clearInterval(timer);});
+const logout=bindLogout(()=>{PW="";selected=null;clearInterval(timer);},true);
 
 async function T(method, path, body) {
   const r = await fetch(RELAY + path, { method, headers: { "x-admin-password": PW, "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
@@ -136,7 +136,7 @@ async function loadDetail(quiet) {
     <div class="sec">연수생 <span class="muted">10초마다 새로 고침</span></div>
     <div class="table">${t.length ? `<div class="tr th"><span>이름</span><span>들어온 시각</span><span class="num">쓴 돈</span><span>마지막 사용</span><span></span></div>` + t.map((x) => `<div class="tr ${x.disabled ? "off" : ""}">
         <span class="nm">${esc(x.name)}</span><span>${hm(x.joined_at)}</span><span class="num">${money(x.spent)}</span><span>${ago(x.last_used_at)}</span>
-        <span class="ra">${x.disabled ? `<span class="muted">꺼짐</span>` : c.open ? `<button class="btn ghost sm" data-off="${esc(x.code)}" data-n="${esc(x.name)}">끄기</button>` : ""}</span></div>`).join("")
+        <span class="ra">${x.disabled ? `<span class="muted">꺼짐</span>` : c.open ? `<button class="btn ghost sm" data-off="${esc(x.participant_id)}" data-n="${esc(x.name)}">끄기</button>` : ""}</span></div>`).join("")
       : `<div class="tr empty"><span class="muted">아직 들어온 연수생이 없어요. 연수 코드나 QR을 띄워 주세요.</span></div>`}</div>
     ${c.open ? `<div class="danger"><div><b>연수 끝내기</b><p class="muted">이 연수의 코드 ${t.length}개가 바로 폐기되고, 더는 들어올 수 없습니다. 되돌릴 수 없습니다.</p></div><button class="btn danger-btn" id="close">연수 끝내기</button></div>` : ""}`;
   $("#present")?.addEventListener("click", () => present(c));
@@ -147,7 +147,7 @@ async function loadDetail(quiet) {
   });
   document.querySelectorAll("[data-off]").forEach((b) => (b.onclick = async () => {
     if (!confirm(`${b.dataset.n} 선생님의 코드를 끌까요?`)) return;
-    await T("POST", "/teacher/codes/disable", { code: b.dataset.off }); loadDetail();
+    await T("POST", "/teacher/codes/disable", { participant_id: b.dataset.off }); loadDetail();
   }));
 }
 

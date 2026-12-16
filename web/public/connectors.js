@@ -1,3 +1,4 @@
+import {scoped} from "./account.js";
 // 커넥터(원격 MCP) 관리, 웹판. 클로드의 "커스텀 커넥터 추가"와 같은 흐름.
 //   진짜: OAuth 팝업 로그인 → tools/list → 도구 호출
 //   연습: 네트워크 없이 같은 흐름(연습용 허용 창, 저장해 둔 도구 목록, 가짜 응답)
@@ -29,7 +30,7 @@ export const TOOL_KO = {
   show_generations: ["만든 것 보기", "지금까지 만든 그림·영상을 봅니다."],
 };
 export const toolKo = (name) => TOOL_KO[name]?.[0] ?? name;
-const KEY = "mudex.connectors";
+const KEY = scoped("connectors");
 const isHiggsfield = (url) => { try { return new URL(url).host === new URL(HIGGSFIELD_MCP_URL).host; } catch { return false; } };
 let PRACTICE = null;
 const practiceTools = async () => (PRACTICE ??= (await (await fetch("/practice_tools.json")).json()).tools);

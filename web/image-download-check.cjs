@@ -37,7 +37,8 @@ async function main() {
       if (version) headers["Cloudflare-Workers-Version-Overrides"] = `mudex-web="${version}"`;
       return route.continue({ headers });
     });
-    await page.goto(origin);
+    await page.goto(origin + "/?code=MDX-DEMO");
+    await page.locator("#logout").waitFor({state:"attached"});
     await page.evaluate(async (image) => {
       const { Workspace } = await import("/opfs.js");
       const project = new Workspace("다운로드 확인");
@@ -49,10 +50,10 @@ async function main() {
         { type: "tool_result", id: "draw", name: "make_image", ok: true, result: { files } },
       ];
       await project.write(".mudex/events.jsonl", events.map((event) => JSON.stringify(event)).join("\n"));
-      localStorage.setItem("mudex.job", "다운로드 확인");
+      localStorage.setItem((await import("/account.js")).scoped("job"), "다운로드 확인");
     }, png.toString("base64"));
-    await page.goto(origin + "/?code=MDX-DEMO");
-    await page.locator("#logout").waitFor();
+    await page.reload();
+    await page.locator("#logout").waitFor({state:"attached"});
     const buttons = page.locator(".tool").getByRole("button", { name: /이미지 다운로드/ });
     await buttons.first().waitFor({ timeout: 3000 }).catch(() => {});
     assert.equal(await buttons.count(), 2, "Each saved image should have a download button");

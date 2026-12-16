@@ -1,3 +1,4 @@
+import {scoped} from "./account.js";
 import {monitorServer,serverURL,serverScreen,serverControls,serverTarget,serving} from "./server-ui.js";
 import {environmentEditor} from "./environment-ui.js";
 import {runSettings,parseSteps} from "./environment.js";
@@ -105,7 +106,7 @@ export function setupSpace({state,saveProject,esc,icon}){
       return connect(secret(),name);
     });
   }
-  const binding=id=>"mudex.sync."+scope+"."+id;
+  const binding=id=>scoped("sync."+scope+"."+id);
   const bind=(id,p)=>localStorage.setItem(binding(id),JSON.stringify({id:p.id,rev:p.rev}));
   async function refresh(id){
     account=await request("list");

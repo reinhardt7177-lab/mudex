@@ -5,7 +5,7 @@
 //   POST /v1/chat/completions         (Authorization: Bearer <강사 코드>)  OpenAI로 전달, 사용량만큼 차감
 //   POST /v1/responses                (Authorization: Bearer <강사 코드>)  Responses API(추론+도구), 사용량만큼 차감
 //   POST /v1/images/generations       (Authorization: Bearer <강사 코드>)  이미지 생성, 사용량만큼 차감
-//   POST /join                        {entry_code, name, device_id}  연수 코드로 들어와 개인 코드를 자동으로 받는다
+//   POST /join                        {entry_code, name, password}  연수 코드로 들어와 개인 코드를 자동으로 받는다
 //   /teacher/…                        (x-admin-password)  강사 화면: 연수 만들기·목록·연수생·연수 끝내기(코드 폐기)·강사용 코드
 //   POST /admin/codes                 (x-admin-secret)  코드 발급 {count, budget_usd, expires_at, label}
 //   GET  /admin/codes                 (x-admin-secret)  코드별 사용 현황
@@ -209,25 +209,23 @@ function newEntryCode() {
 async function join(req: Request) {
   const b = await req.json().catch(() => ({}));
   const entry = String(b.entry_code ?? "").trim().toUpperCase().replace(/[^0-9A-Z]/g, "");
-  const name = String(b.name ?? "").trim().slice(0, 20);
-  const device = String(b.device_id ?? "").slice(0, 64) || null;
-  if (!entry) return fail(400, "no_entry", "연수 코드를 넣어 주세요.");
-  if (!name) return fail(400, "no_name", "이름을 넣어 주세요.");
-  const [c] = await sql`select * from mudex.cohorts where entry_code = ${entry}`;
-  if (!c) return fail(404, "bad_entry", "없는 연수 코드입니다. 다시 확인해 주세요.");
-  if (c.closed || new Date(c.ends_at) < new Date()) return fail(403, "cohort_closed", "이 연수는 끝났습니다.");
-  if (device) {
-    const [mine] = await sql`select code from mudex.codes where cohort_id = ${c.id} and device_id = ${device} and not disabled`;
-    if (mine) {
-      await sql`update mudex.codes set trainee_name = ${name}, label = ${name} where code = ${mine.code}`;
-      return json(200, { code: mine.code, cohort: { name: c.name, ends_at: c.ends_at }, again: true });
-    }
+  const name = String(b.name ?? "").normalize("NFKC").trim().replace(/\s+/g," ");
+  const password = typeof b.password === "string" ? b.password : "";
+  if (!entry || !name || name.length>20) return fail(400,"identity","연수 코드와 이름을 확인해 주세요.");
+  if (password.trim().length < 8 || password.length > 128)
+    return fail(400,"password","새로고침한 뒤 개인 비밀번호 8자 이상을 입력해 주세요.");
+  // Prehash to a fixed 64 ASCII bytes before salted bcrypt, including for long Unicode passwords.
+  const digest = await sha256Hex(password);
+  const [result] = await sql`select * from mudex.enter_training(${entry},${name},${digest},${TRAINEE_BUDGET_USD})`;
+  switch (result.outcome) {
+    case "new": case "return":
+      return json(200, { code:result.token, participant_id:result.participant, again:result.outcome==="return",
+        cohort:{name:result.title,ends_at:result.deadline} });
+    case "wait": return fail(429,"wait","잠시 후 다시 시도해 주세요. 1분 동안 입장이 제한됩니다.");
+    case "disabled": return fail(403,"disabled","사용이 중지된 이름입니다. 강사에게 문의하세요.");
+    case "denied": return fail(403,"denied","이름과 비밀번호를 확인하세요. 동명이인은 이름 뒤에 구분할 글자를 붙이세요.");
+    default: return fail(403,"closed","코드가 올바르지 않거나 이미 끝난 연수입니다.");
   }
-  const code = newCode();
-  // 연수생 한 명당 한도(달러)와 연수 전체 안전선을 함께 둔다. 코드는 연수가 끝나는 시각에 함께 끝난다.
-  await sql`insert into mudex.codes (code, label, budget_usd, expires_at, cohort_id, trainee_name, device_id)
-            values (${code}, ${name}, ${TRAINEE_BUDGET_USD}, ${c.ends_at}, ${c.id}, ${name}, ${device})`;
-  return json(200, { code, cohort: { name: c.name, ends_at: c.ends_at } });
 }
 
 // ---------- 강사(공용 비밀번호) ----------
@@ -268,9 +266,9 @@ async function teacher(req: Request, path: string) {
   if (m && req.method === "GET") {
     const [c] = await sql`select * from mudex.cohorts where id = ${m[1]}`;
     if (!c) return fail(404, "no_cohort", "없는 연수입니다.");
-    const codes = await sql`select code, trainee_name, spent_usd, last_used_at, disabled, created_at from mudex.codes where cohort_id = ${m[1]} order by created_at`;
+    const codes = await sql`select participant_id, trainee_name, spent_usd, last_used_at, disabled, created_at from mudex.codes where cohort_id = ${m[1]} order by created_at`;
     return json(200, { cohort: { ...c, budget_usd: c.budget_usd == null ? null : Number(c.budget_usd), open: !c.closed && new Date(c.ends_at) > new Date() },
-      trainees: codes.map((r: any) => ({ code: r.code, name: r.trainee_name, spent: Number(Number(r.spent_usd).toFixed(4)), last_used_at: r.last_used_at, disabled: r.disabled, joined_at: r.created_at })) });
+      trainees: codes.map((r: any) => ({ participant_id: r.participant_id, name: r.trainee_name, spent: Number(Number(r.spent_usd).toFixed(4)), last_used_at: r.last_used_at, disabled: r.disabled, joined_at: r.created_at })) });
   }
   m = path.match(/^\/teacher\/cohorts\/([0-9a-f-]{36})\/close$/);
   if (m && req.method === "POST") {
@@ -287,8 +285,9 @@ async function teacher(req: Request, path: string) {
     return json(200, { ok: true });
   }
   if (path === "/teacher/codes/disable" && req.method === "POST") {
-    const { code } = await req.json();
-    await sql`update mudex.codes set disabled = true where code = ${String(code).toUpperCase()}`;
+    const { participant_id } = await req.json();
+    if (!participant_id) return fail(400,"participant","강사 화면을 새로고침해 주세요.");
+    await sql`update mudex.codes set disabled = true where cohort_id is not null and participant_id = ${participant_id}`;
     return json(200, { ok: true });
   }
   if (path === "/teacher/self-code" && req.method === "POST") {
@@ -356,6 +355,7 @@ Deno.serve(async (req) => {
     }
     return fail(404, "not_found", `없는 경로: ${req.method} ${path}`);
   } catch (e) {
+    if (path === "/join") return fail(500,"join_error","입장 처리에 실패했습니다. 잠시 후 다시 시도하세요.");
     console.error(e);
     return fail(500, "server_error", String((e as Error).message ?? e).slice(0, 300));
   }

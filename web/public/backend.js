@@ -3,7 +3,8 @@ import { verifyChanges } from "./repair.js";
 // 웹판 백엔드: PC판 로컬 서버(app/server.mjs)가 하던 일을 브라우저 안에서 한다.
 // 화면(app.js)은 그대로 /api/… 를 부르고, 여기서 그 요청을 받아 처리한다(fetch·EventSource를 가로챈다).
 // 프로젝트 파일은 OPFS, 설정·토큰은 localStorage.
-import {clearIdentity} from "./session.js";
+import {current,readSettings,scoped,mediaRoot} from "./account.js";
+import {clearIdentity,clearTabSecrets} from "./session.js";
 import { Workspace, listProjects, kindOf, loadLocals, pickLocalFolder, grantLocal, localPermission, locals, canPickFolder, projectsDir, forgetLocal } from "./opfs.js";
 await loadLocals();
 import { McpClient } from "./mcp-client.js";
@@ -11,15 +12,23 @@ import { Connectors, SAFE_TOOLS } from "./connectors.js";
 import { runAgent, relayPost, relayStatus, DEFAULT_RELAY, DEFAULT_MODEL, DEFAULT_EFFORT } from "./agent.js";
 
 const SKEY = "mudex.settings";
-const settings = JSON.parse(localStorage.getItem(SKEY) ?? "{}");
-const saveSettings = () => localStorage.setItem(SKEY, JSON.stringify(settings));
+const settings = readSettings();
+const originalCode=settings.code;
+function switchAccount(account){
+  if(readSettings().code!==originalCode)throw Error("로그인이 변경됐습니다. 새로고침해 주세요.");
+  clearIdentity(settings);
+  clearTabSecrets();
+  Object.assign(settings,account);
+  localStorage.setItem(SKEY,JSON.stringify(settings));
+}
+const saveSettings = () => {if(readSettings().code===originalCode)localStorage.setItem(SKEY, JSON.stringify(settings));};
 // Older builds stored a per-browser model and reasoning level.
 if ("model" in settings || "effort" in settings) {
   delete settings.model;
   delete settings.effort;
   saveSettings();
 }
-const relay = () => settings.relay ?? DEFAULT_RELAY;
+
 
 // ---------- 실시간 이벤트(EventSource 대신) ----------
 const subs = new Map(); // 키("*" 또는 작업 id) → Set<fn>
@@ -113,7 +122,7 @@ async function listFiles(id) {
     if (kind === "video" || kind === "audio") {
       const key = `${f.path}|${f.lastModified}|${f.size}`;
       if (!cache[key]) {
-        const info = await mediaInfo(`/f/${encodeURIComponent(id)}/${f.path.split("/").map(encodeURIComponent).join("/")}`, kind);
+        const info = await mediaInfo(`${mediaRoot}/f/${encodeURIComponent(id)}/${f.path.split("/").map(encodeURIComponent).join("/")}`, kind);
         if (info.thumb) await w.write(`.mudex/thumbs/${f.path.replace(/[^\w.-]/g, "_")}.jpg`, info.thumb);
         cache[key] = { duration: info.duration, width: info.width, height: info.height }; changed = true;
       }
@@ -167,10 +176,10 @@ async function startRun(id, text, imageModel, images, autoFix) {
   };
   const t0 = Date.now();
   try {
-    const res = await runAgent({ code, relay: relay(), model: DEFAULT_MODEL, effort: DEFAULT_EFFORT, instruction: images.length ? [{type:"input_text",text}, ...images.map(i=>({type:"input_image", image_url:i.url,detail:"high"}))] : text, messages, ctx });
+    const res = await runAgent({ code, relay: DEFAULT_RELAY, model: DEFAULT_MODEL, effort: DEFAULT_EFFORT, instruction: images.length ? [{type:"input_text",text}, ...images.map(i=>({type:"input_image", image_url:i.url,detail:"high"}))] : text, messages, ctx });
     if(ctx.ws.touched?.size) {
       try {
-        const fixed=await verifyChanges(ctx,body=>relayPost(relay(),"/v1/responses",code,body,ac.signal),autoFix);
+        const fixed=await verifyChanges(ctx,body=>relayPost(DEFAULT_RELAY,"/v1/responses",code,body,ac.signal),autoFix);
         if(fixed)res.messages.push({role:"user",content:"[무덱스 자동 수정] 다음 파일이 변경되었습니다. 작업 전에 다시 읽으세요. "+fixed.join(", ")});
       } catch(e) {
         if(ac.signal.aborted) throw Error("멈췄습니다.");
@@ -222,7 +231,7 @@ async function state(local) {
   };
   if (local) return s;
   await Promise.all([
-    settings.code && relayStatus(settings.code, relay()).then((r) => { s.relay = r.ok ? r.body : { error: r.body.error?.message ?? "확인 실패" }; }).catch(() => { s.relay = { error: "인터넷 연결을 확인해 주세요." }; }),
+    settings.code && relayStatus(settings.code, DEFAULT_RELAY).then((r) => { s.relay = r.ok ? r.body : { error: r.body.error?.message ?? "확인 실패" }; }).catch(() => { s.relay = { error: "인터넷 연결을 확인해 주세요." }; }),
     hf.loggedIn && hf.balance().then((b) => { s.hf.credits = b.credits; s.hf.plan = b.subscription_plan_type; }).catch((e) => { s.hf.error = e.message; s.hf.logged_in = hf.loggedIn; }),
   ]);
   return s;
@@ -235,18 +244,20 @@ const routes = [
   ["GET", /^\/api\/state$/, async (u) => J(await state(u.searchParams.has("local")))],
   ["POST", /^\/api\/code$/, async (u, init) => {
     const c = String((await body(init)).code ?? "").trim().toUpperCase();
-    const r = await relayStatus(c, relay()).catch((e) => ({ ok: false, body: { error: { message: e.message } } }));
+    const r = await relayStatus(c, DEFAULT_RELAY).catch((e) => ({ ok: false, body: { error: { message: e.message } } }));
     if (!r.ok) return J({ error: r.body.error?.message ?? "코드를 확인하지 못했습니다." }, 400);
-    clearIdentity(settings); settings.code = c; saveSettings(); return J({ ok: true, relay: r.body });
+    if(r.body.cohort)return J({error:"연수생은 개인 비밀번호로 입장하세요."},403);
+    if(c!==settings.code)switchAccount({code:c});
+    return J({ ok: true, relay: r.body });
   }],
   ["POST", /^\/api\/join$/, async (u, init) => {
     const b = await body(init);
-    let device = localStorage.getItem("mudex.device");
-    if (!device) { device = crypto.randomUUID(); localStorage.setItem("mudex.device", device); }
-    const r = await fetch(`${relay()}/join`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ entry_code: b.entry_code, name: b.name, device_id: device }) });
+    const r = await fetch(`${DEFAULT_RELAY}/join`, { method:"POST",redirect:"error",cache:"no-store",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({entry_code:b.entry_code,name:b.name,password:b.password}) });
     const j = await r.json();
     if (!r.ok) return J({ error: j.error?.message ?? "들어가지 못했습니다." }, r.status);
-    settings.code = j.code; settings.name = String(b.name).trim(); settings.cohort = j.cohort; saveSettings();
+    if(!j.participant_id||!j.code||!j.cohort)return J({error:"개인 계정을 확인하지 못했습니다. 새로고침해 주세요."},403);
+    switchAccount({code:j.code,name:String(b.name).trim(),cohort:j.cohort,participant:j.participant_id});
     return J({ ok: true, cohort: j.cohort, again: !!j.again });
   }],
   ["POST", /^\/api\/leave$/, async () => { stopSession(); saveSettings(); return J({ ok: true }); }],
@@ -341,6 +352,7 @@ window.fetch = async (input, init = {}) => {
   if (url.origin !== location.origin || !url.pathname.startsWith("/api/")) return realFetch(input, init);
   const method = (init.method ?? "GET").toUpperCase();
   const path = decodeURIComponent(url.pathname);
+  if(!current()&&!["/api/state","/api/code","/api/join"].includes(path))return J({error:"다시 로그인해 주세요."},401);
   for (const [m, re, fn] of routes) {
     const hit = path.match(re);
     if (hit && m === method) { try { return await fn(url, init, hit); } catch (e) { return J({ error: e.message, need_permission: e.code === "NEED_PERMISSION" || undefined }, e.code === "NEED_PERMISSION" ? 403 : 500); } }
@@ -348,13 +360,6 @@ window.fetch = async (input, init = {}) => {
   return J({ error: `없는 경로: ${method} ${path}` }, 404);
 };
 window.EventSource = LocalEventSource;
-
-// 서비스 워커가 PC 폴더 파일을 읽어 달라고 하면 읽어서 넘긴다(미리보기·썸네일)
-navigator.serviceWorker?.addEventListener("message", async (e) => {
-  if (e.data?.type !== "mudex-read" || !e.ports[0]) return;
-  try { e.ports[0].postMessage({ blob: await ws(e.data.job).file(e.data.path) }); }
-  catch { e.ports[0].postMessage({ blob: null }); }
-});
 
 // 화면이 직접 부르는 것: PC 폴더 열기·다시 허용
 export async function openLocalFolder(room = "code") {
@@ -381,10 +386,10 @@ export const ready = navigator.serviceWorker?.register("/sw.js").then(() => navi
 export { settings };
 
 export function roomFor(id) {
-  return localStorage.getItem("mudex.room." + id) === "video" ? "video" : "code";
+  return localStorage.getItem(scoped("room."+id)) === "video" ? "video" : "code";
 }
 export function assignRoom(id, room) {
-  localStorage.setItem("mudex.room." + id, room);
+  localStorage.setItem(scoped("room."+id), room);
 }
 
 export const projectHistory=id=>versions(ws(id));
