@@ -1,0 +1,35 @@
+import assert from "node:assert/strict";
+import {applyChanges,versions,restore,mergeFiles,lineDiff,changesOf,totalCost} from "./public/versions.js";
+const disk=new Map([["index.html","before"],["app.js","keep"]]);
+const w={readText:async p=>{if(!disk.has(p))throw Object.assign(Error(),{name:"NotFoundError"});return disk.get(p);},
+ write:async(p,v)=>{if(v==="fail!")throw Error("disk");disk.set(p,v);},removeFile:async p=>disk.delete(p)};
+const base=[{path:"index.html",content:"before"},{path:"app.js",content:"keep"}];
+const update=[{path:"index.html",content:"after"},{path:"x.css",content:"new"}];
+assert.equal(mergeFiles(base,update).length,3);
+const records=changesOf(base,update);
+await assert.rejects(applyChanges(w,[records[0],{...records[1],after:"fail!"}],"partial"),/disk/);
+assert.equal(disk.get("index.html"),"before");
+await applyChanges(w,records,"cloud");
+const version=(await versions(w))[0];
+assert.equal(disk.get("index.html"),"after");
+disk.set("index.html","user edit");
+await assert.rejects(restore(w,version.id,"index.html"),/변경/);
+assert.equal(disk.get("index.html"),"user edit");
+disk.set("index.html","after");
+await restore(w,version.id,"index.html");
+assert.equal(disk.get("index.html"),"before");
+await restore(w,version.id,"x.css");
+assert(!disk.has("x.css"));
+assert.equal(disk.get("app.js"),"keep");
+await assert.rejects(applyChanges(w,[{path:"../bad.js",before:null,after:"ok"}],"bad"));
+assert.deepEqual(lineDiff("a\nb\nc","a\nx\nc").map(r=>r.kind),["same","del","add","same"]);
+assert.equal(totalCost([{type:"cost",cost_usd:0.01},{type:"cost",cost_usd:0.02},{type:"done",cost_usd:0.01}]),0.03);
+console.log("Version, conflict, rollback, diff and cost checks passed");
+
+import {phaserIterationFix} from "./public/preview.js";
+const issue="Uncaught TypeError: this.items.children.iterate is not a function";
+const markup='<script>class Example extends Phaser.Scene { update(){this.items.children.iterate(x=>x.step())} }</script>';
+assert.equal(phaserIterationFix(markup,issue)?.after,markup.replace("children.iterate","getChildren().slice().forEach"));
+assert.equal(phaserIterationFix(markup+markup,issue),null);
+assert.equal(phaserIterationFix(markup,"Other failure"),null);
+assert.equal(phaserIterationFix(markup.replace('Phaser','Test'),issue),null);

@@ -1,16 +1,34 @@
+import { trackedWorkspace, versions, restore, totalCost, applyChanges } from "./versions.js";
+import { verifyChanges } from "./repair.js";
 // 웹판 백엔드: PC판 로컬 서버(app/server.mjs)가 하던 일을 브라우저 안에서 한다.
 // 화면(app.js)은 그대로 /api/… 를 부르고, 여기서 그 요청을 받아 처리한다(fetch·EventSource를 가로챈다).
 // 프로젝트 파일은 OPFS, 설정·토큰은 localStorage.
+import {current,readSettings,scoped,mediaRoot} from "./account.js";
+import {clearIdentity,clearTabSecrets} from "./session.js";
 import { Workspace, listProjects, kindOf, loadLocals, pickLocalFolder, grantLocal, localPermission, locals, canPickFolder, projectsDir, forgetLocal } from "./opfs.js";
 await loadLocals();
 import { McpClient } from "./mcp-client.js";
 import { Connectors, SAFE_TOOLS } from "./connectors.js";
-import { runAgent, relayStatus, DEFAULT_RELAY, DEFAULT_MODEL, DEFAULT_EFFORT } from "./agent.js";
+import { runAgent, relayPost, relayStatus, DEFAULT_RELAY, DEFAULT_MODEL, DEFAULT_EFFORT } from "./agent.js";
 
 const SKEY = "mudex.settings";
-const settings = JSON.parse(localStorage.getItem(SKEY) ?? "{}");
-const saveSettings = () => localStorage.setItem(SKEY, JSON.stringify(settings));
-const relay = () => settings.relay ?? DEFAULT_RELAY;
+const settings = readSettings();
+const originalCode=settings.code;
+function switchAccount(account){
+  if(readSettings().code!==originalCode)throw Error("로그인이 변경됐습니다. 새로고침해 주세요.");
+  clearIdentity(settings);
+  clearTabSecrets();
+  Object.assign(settings,account);
+  localStorage.setItem(SKEY,JSON.stringify(settings));
+}
+const saveSettings = () => {if(readSettings().code===originalCode)localStorage.setItem(SKEY, JSON.stringify(settings));};
+// Older builds stored a per-browser model and reasoning level.
+if ("model" in settings || "effort" in settings) {
+  delete settings.model;
+  delete settings.effort;
+  saveSettings();
+}
+
 
 // ---------- 실시간 이벤트(EventSource 대신) ----------
 const subs = new Map(); // 키("*" 또는 작업 id) → Set<fn>
@@ -61,12 +79,13 @@ async function emit(id, ev) {
   evCache.get(id).push(e);
   // 화면에는 먼저 보이고, 저장은 그다음(저장이 실패해도 화면은 멈추지 않게)
   publish(id, e);
+  if(["status","ask","answer"].includes(e.type))publish("*",{type:"activity",id});
   // 끝·오류·상태는 바로 쓰고, 나머지는 잠깐 모아서 쓴다
   clearTimeout(flushT.get(id));
   const flush = () => ws(id).write(".mudex/events.jsonl", evCache.get(id).map((x) => JSON.stringify(x)).join("\n") + "\n");
   if (["status", "done", "error", "ask", "answer"].includes(ev.type)) await flush();
   else flushT.set(id, setTimeout(() => flush().catch(() => {}), 300));
-  if (["tool_result", "done", "error"].includes(ev.type)) publish("*", { type: "jobs_changed" });
+  if (["tool_result", "done", "error"].includes(ev.type)) publish("*", { type: "jobs_changed", id });
 }
 
 // 영상·음악 길이와 크기, 영상 썸네일은 브라우저가 직접 잰다(.mudex/probe.json에 저장)
@@ -99,11 +118,11 @@ async function listFiles(id) {
   for (const f of await w.list("", { skip: [".mudex", "node_modules", ".git", "tmp", "review"] })) {
     if (f.dir) continue;
     const kind = kindOf(f.path);
-    const item = { file: f.path, kind, size: f.size };
+    const item = { file: f.path, kind, size: f.size, lastModified:f.lastModified };
     if (kind === "video" || kind === "audio") {
       const key = `${f.path}|${f.lastModified}|${f.size}`;
       if (!cache[key]) {
-        const info = await mediaInfo(`/f/${encodeURIComponent(id)}/${f.path.split("/").map(encodeURIComponent).join("/")}`, kind);
+        const info = await mediaInfo(`${mediaRoot}/f/${encodeURIComponent(id)}/${f.path.split("/").map(encodeURIComponent).join("/")}`, kind);
         if (info.thumb) await w.write(`.mudex/thumbs/${f.path.replace(/[^\w.-]/g, "_")}.jpg`, info.thumb);
         cache[key] = { duration: info.duration, width: info.width, height: info.height }; changed = true;
       }
@@ -117,15 +136,22 @@ async function listFiles(id) {
 
 // ---------- 에이전트 실행 ----------
 const running = new Map();
-async function startRun(id, text) {
+export function stopSession(){
+  clearIdentity(settings);
+  for(const {ac} of running.values())ac.abort();
+  document.dispatchEvent(new Event("mudex-account"));
+}
+export const activeRuns=()=>Array.from(running,([id,r])=>({id,waiting:r.asks.size>0}));
+async function startRun(id, text, imageModel, images, autoFix) {
   const w = ws(id);
-  const messages = await readJson(w, ".mudex/messages.json", []);
   const ac = new AbortController();
   const asks = new Map();
   running.set(id, { ac, asks });
+  const code=settings.code;
+  const messages = await readJson(w, ".mudex/messages.json", []);
   // 내 채팅을 먼저 띄운다. 준비 단계에서 저장이 실패해도 '일하는 중'에 갇히지 않게 오류로 알린다
   try {
-    await emit(id, { type: "user", text });
+    await emit(id, { type: "user", text, images:images.map(i=>i.name) });
     await emit(id, { type: "status", running: true });
     await touchJob(id).catch(() => {});
   } catch (e) {
@@ -139,7 +165,7 @@ async function startRun(id, text) {
   const save = (h) => w.write(".mudex/messages.json", JSON.stringify(trim(h))).catch(() => {});
   let verify = null; // 내보내기·측정 결과(오른쪽 측정값에 보여 준다)
   const ctx = {
-    ws: w, job: id, connectors, signal: ac.signal, approval: settings.approval ?? "ask", session: {},
+    ws: roomFor(id)==="code"?trackedWorkspace(w):w, job: id, room: roomFor(id), imageModel, connectors, signal: ac.signal, approval: settings.approval ?? "ask", session: {},
     emit: (ev) => { if (ev.type === "tool_result" && ev.ok && ["export_final", "measure"].includes(ev.name)) verify = ev.result; return emit(id, ev); }, save,
     ask: (kind, payload) => new Promise((resolve, reject) => {
       const askId = crypto.randomUUID();
@@ -150,7 +176,16 @@ async function startRun(id, text) {
   };
   const t0 = Date.now();
   try {
-    const res = await runAgent({ code: settings.code, relay: relay(), model: settings.model ?? DEFAULT_MODEL, effort: settings.effort ?? DEFAULT_EFFORT, instruction: text, messages, ctx });
+    const res = await runAgent({ code, relay: DEFAULT_RELAY, model: DEFAULT_MODEL, effort: DEFAULT_EFFORT, instruction: images.length ? [{type:"input_text",text}, ...images.map(i=>({type:"input_image", image_url:i.url,detail:"high"}))] : text, messages, ctx });
+    if(ctx.ws.touched?.size) {
+      try {
+        const fixed=await verifyChanges(ctx,body=>relayPost(DEFAULT_RELAY,"/v1/responses",code,body,ac.signal),autoFix);
+        if(fixed)res.messages.push({role:"user",content:"[무덱스 자동 수정] 다음 파일이 변경되었습니다. 작업 전에 다시 읽으세요. "+fixed.join(", ")});
+      } catch(e) {
+        if(ac.signal.aborted) throw Error("멈췄습니다.");
+        await emit(id,{type:"verification",text:"자동 확인을 마치지 못했습니다.",issues:[e.message]});
+      }
+    }
     await save(res.messages);
     await emit(id, { type: "done", verify, cost_usd: res.totalCost, seconds: Math.round((Date.now() - t0) / 1000) });
   } catch (e) {
@@ -190,13 +225,13 @@ async function exportZip(id) {
 async function state(local) {
   const s = {
     code_set: !!settings.code, code_hint: settings.code ? settings.code.slice(0, 8) + "····" : null, name: settings.name ?? null, cohort: settings.cohort ?? null,
-    model: settings.model ?? DEFAULT_MODEL, effort: settings.effort ?? DEFAULT_EFFORT, approval: settings.approval ?? "ask",
+    model: DEFAULT_MODEL, effort: DEFAULT_EFFORT, approval: settings.approval ?? "ask",
     theme: settings.theme ?? "b", skills: [], jobs: await listJobs(), web: true, can_pick_folder: canPickFolder(),
     hf: { logged_in: hf.loggedIn, logging_in: !!hf.pendingLogin, account: hf.account },
   };
   if (local) return s;
   await Promise.all([
-    settings.code && relayStatus(settings.code, relay()).then((r) => { s.relay = r.ok ? r.body : { error: r.body.error?.message ?? "확인 실패" }; }).catch(() => { s.relay = { error: "인터넷 연결을 확인해 주세요." }; }),
+    settings.code && relayStatus(settings.code, DEFAULT_RELAY).then((r) => { s.relay = r.ok ? r.body : { error: r.body.error?.message ?? "확인 실패" }; }).catch(() => { s.relay = { error: "인터넷 연결을 확인해 주세요." }; }),
     hf.loggedIn && hf.balance().then((b) => { s.hf.credits = b.credits; s.hf.plan = b.subscription_plan_type; }).catch((e) => { s.hf.error = e.message; s.hf.logged_in = hf.loggedIn; }),
   ]);
   return s;
@@ -209,28 +244,29 @@ const routes = [
   ["GET", /^\/api\/state$/, async (u) => J(await state(u.searchParams.has("local")))],
   ["POST", /^\/api\/code$/, async (u, init) => {
     const c = String((await body(init)).code ?? "").trim().toUpperCase();
-    const r = await relayStatus(c, relay()).catch((e) => ({ ok: false, body: { error: { message: e.message } } }));
+    const r = await relayStatus(c, DEFAULT_RELAY).catch((e) => ({ ok: false, body: { error: { message: e.message } } }));
     if (!r.ok) return J({ error: r.body.error?.message ?? "코드를 확인하지 못했습니다." }, 400);
-    settings.code = c; saveSettings(); return J({ ok: true, relay: r.body });
+    if(r.body.cohort)return J({error:"연수생은 개인 비밀번호로 입장하세요."},403);
+    if(c!==settings.code)switchAccount({code:c});
+    return J({ ok: true, relay: r.body });
   }],
   ["POST", /^\/api\/join$/, async (u, init) => {
     const b = await body(init);
-    let device = localStorage.getItem("mudex.device");
-    if (!device) { device = crypto.randomUUID(); localStorage.setItem("mudex.device", device); }
-    const r = await fetch(`${relay()}/join`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ entry_code: b.entry_code, name: b.name, device_id: device }) });
+    const r = await fetch(`${DEFAULT_RELAY}/join`, { method:"POST",redirect:"error",cache:"no-store",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({entry_code:b.entry_code,name:b.name,password:b.password}) });
     const j = await r.json();
     if (!r.ok) return J({ error: j.error?.message ?? "들어가지 못했습니다." }, r.status);
-    settings.code = j.code; settings.name = String(b.name).trim(); settings.cohort = j.cohort; saveSettings();
+    if(!j.participant_id||!j.code||!j.cohort)return J({error:"개인 계정을 확인하지 못했습니다. 새로고침해 주세요."},403);
+    switchAccount({code:j.code,name:String(b.name).trim(),cohort:j.cohort,participant:j.participant_id});
     return J({ ok: true, cohort: j.cohort, again: !!j.again });
   }],
-  ["POST", /^\/api\/leave$/, async () => { delete settings.code; delete settings.cohort; saveSettings(); return J({ ok: true }); }],
+  ["POST", /^\/api\/leave$/, async () => { stopSession(); saveSettings(); return J({ ok: true }); }],
   ["POST", /^\/api\/settings$/, async (u, init) => {
     const b = await body(init);
     if (b.approval) settings.approval = b.approval === "auto" ? "auto" : "ask";
     if (b.theme) settings.theme = b.theme === "a" ? "a" : "b";
     saveSettings(); return J({ ok: true });
   }],
-  ["POST", /^\/api\/model$/, async (u, init) => { const b = await body(init); settings.model = b.model; settings.effort = b.effort; saveSettings(); return J({ ok: true }); }],
   ["POST", /^\/api\/hf\/logout$/, async () => { hf.logout(); return J({ ok: true }); }],
   ["GET", /^\/api\/connectors$/, async () => J({ connectors: connectors.view(), safe_tools: SAFE_TOOLS })],
   ["POST", /^\/api\/connectors$/, async (u, init) => { try { return J(connectors.add(await body(init))); } catch (e) { return J({ error: e.message }, 400); } }],
@@ -240,10 +276,12 @@ const routes = [
   ["GET", /^\/api\/connectors\/([^/]+)\/tools$/, async (u, init, [, id]) => J({ tools: await connectors.tools(id) })],
   ["POST", /^\/api\/connectors\/([^/]+)\/call$/, async (u, init, [, id]) => { const b = await body(init); const t0 = performance.now(); const result = await connectors.call(id, b.name, b.args ?? {}); return J({ result, ms: Math.round(performance.now() - t0) }); }],
   ["POST", /^\/api\/jobs$/, async (u, init) => {
-    const clean = String((await body(init)).name ?? "").replace(/[\\/:*?"<>|]/g, " ").trim().slice(0, 40) || "새 프로젝트";
+    const request = await body(init);
+    const clean = String(request.name ?? "").replace(/[\\/:*?"<>|]/g, " ").trim().slice(0, 40) || "새 프로젝트";
     const have = new Set(await listProjects());
     let id = clean, n = 2; while (have.has(id)) id = `${clean} ${n++}`;
     await touchJob(id, { name: id });
+    assignRoom(id, request.room ?? "code");
     return J({ id });
   }],
   ["GET", /^\/api\/jobs\/([^/]+)$/, async (u, init, [, id]) => {
@@ -252,9 +290,20 @@ const routes = [
     const events = evCache.get(id);
     const files = await listFiles(id);
     const out = files.filter((f) => f.file.startsWith("out/") && f.kind === "video").at(-1)?.file ?? null;
-    return J({ id, dir: locals.has(id) ? "내 PC 폴더" : "브라우저 저장소", local: locals.has(id), running: running.has(id), files, events, output: out });
+    const {pastCost=0}=await readJson(ws(id),".mudex/meta.json",{});
+    return J({ id, pastCost, dir: locals.has(id) ? "내 PC 폴더" : "브라우저 저장소", local: locals.has(id), running: running.has(id), files, events, output: out });
   }],
-  ["PUT", /^\/api\/jobs\/([^/]+)\/upload$/, async (u, init, [, id]) => { const name = (u.searchParams.get("name") ?? "file").split(/[\\/]/).pop(); await ws(id).write(name, init.body); await touchJob(id); return J({ ok: true, file: name }); }],
+  ["PUT", /^\/api\/jobs\/([^/]+)\/upload$/, async (u, init, [, id]) => {
+    const w=ws(id), original=(u.searchParams.get("name") ?? "file").split(/[\\/]/).pop();
+    let name=original;
+    if (u.searchParams.has("unique")) {
+      const stem=original.replace(/\.[^.]*$/,"");
+      let n=2;
+      while(await w.exists(name))name=stem+"-"+(n++)+original.slice(stem.length);
+    }
+    await w.write(name, init.body); await touchJob(id);
+    return J({ ok:true, file:name });
+  }],
   // 프로젝트 삭제: 브라우저 저장소는 통째로 지우고, 내 PC 폴더는 목록에서만 뺀다(PC의 파일은 건드리지 않는다)
   ["DELETE", /^\/api\/jobs\/([^/]+)$/, async (u, init, [, id]) => {
     if (running.has(id)) return J({ error: "작업 중에는 지울 수 없습니다. 먼저 ■ 단추로 멈춰 주세요." }, 409);
@@ -266,6 +315,9 @@ const routes = [
   // 대화 지우기: 대화 기록과 무덱스의 기억만 지우고 파일은 남긴다
   ["POST", /^\/api\/jobs\/([^/]+)\/clear$/, async (u, init, [, id]) => {
     if (running.has(id)) return J({ error: "작업 중에는 지울 수 없습니다. 먼저 ■ 단추로 멈춰 주세요." }, 409);
+    const meta=await readJson(ws(id),".mudex/meta.json",{});
+    const archived=totalCost(evCache.get(id)??await readEvents(id));
+    await touchJob(id,{pastCost:(meta.pastCost??0)+archived});
     clearTimeout(flushT.get(id)); flushT.delete(id); evCache.set(id, []);
     for (const f of [".mudex/events.jsonl", ".mudex/messages.json"]) await ws(id).remove(f).catch(() => {});
     return J({ ok: true });
@@ -277,11 +329,11 @@ const routes = [
     await ws(id).remove(p); await touchJob(id); publish("*", { type: "jobs_changed" }); return J({ ok: true });
   }],
   ["POST", /^\/api\/jobs\/([^/]+)\/run$/, async (u, init, [, id]) => {
-    const { text } = await body(init);
+    const { text, imageModel, images=[], autoFix=false } = await body(init);
     if (!text?.trim()) return J({ error: "지시가 비었습니다." }, 400);
     if (running.has(id)) return J({ error: "이 프로젝트는 이미 진행 중입니다." }, 409);
     if (!settings.code) return J({ error: "연수 코드로 먼저 들어와 주세요." }, 400);
-    startRun(id, text.trim()); return J({ ok: true });
+    startRun(id, text.trim(), imageModel, images, autoFix); return J({ ok: true });
   }],
   ["POST", /^\/api\/jobs\/([^/]+)\/answer$/, async (u, init, [, id]) => {
     const { ask_id, value } = await body(init);
@@ -300,6 +352,7 @@ window.fetch = async (input, init = {}) => {
   if (url.origin !== location.origin || !url.pathname.startsWith("/api/")) return realFetch(input, init);
   const method = (init.method ?? "GET").toUpperCase();
   const path = decodeURIComponent(url.pathname);
+  if(!current()&&!["/api/state","/api/code","/api/join"].includes(path))return J({error:"다시 로그인해 주세요."},401);
   for (const [m, re, fn] of routes) {
     const hit = path.match(re);
     if (hit && m === method) { try { return await fn(url, init, hit); } catch (e) { return J({ error: e.message, need_permission: e.code === "NEED_PERMISSION" || undefined }, e.code === "NEED_PERMISSION" ? 403 : 500); } }
@@ -308,17 +361,11 @@ window.fetch = async (input, init = {}) => {
 };
 window.EventSource = LocalEventSource;
 
-// 서비스 워커가 PC 폴더 파일을 읽어 달라고 하면 읽어서 넘긴다(미리보기·썸네일)
-navigator.serviceWorker?.addEventListener("message", async (e) => {
-  if (e.data?.type !== "mudex-read" || !e.ports[0]) return;
-  try { e.ports[0].postMessage({ blob: await ws(e.data.job).file(e.data.path) }); }
-  catch { e.ports[0].postMessage({ blob: null }); }
-});
-
 // 화면이 직접 부르는 것: PC 폴더 열기·다시 허용
-export async function openLocalFolder() {
+export async function openLocalFolder(room = "code") {
   const id = await pickLocalFolder(new Set(await listProjects()));
   await touchJob(id, { name: id, local: true });
+  assignRoom(id, room);
   publish("*", { type: "jobs_changed" });
   return id;
 }
@@ -337,3 +384,25 @@ export const ready = navigator.serviceWorker?.register("/sw.js").then(() => navi
   return reg;
 }).catch(() => null);
 export { settings };
+
+export function roomFor(id) {
+  return localStorage.getItem(scoped("room."+id)) === "video" ? "video" : "code";
+}
+export function assignRoom(id, room) {
+  localStorage.setItem(scoped("room."+id), room);
+}
+
+export const projectHistory=id=>versions(ws(id));
+export async function reviseProject(id,revision){
+  if(running.has(id))throw Error("작업이 끝난 뒤 다시 시도하세요.");
+  if(!(await listProjects()).includes(id))throw Error("프로젝트를 찾지 못했습니다.");
+  const w=ws(id);
+  if(revision.changes)await applyChanges(w,revision.changes,revision.title||"클라우드 적용");
+  else await restore(w,revision.id,revision.path);
+  const history=await readJson(w,".mudex/messages.json",[]);
+  if(history.length){
+    history.push({role:"user",content:"[무덱스] 파일이 복원되거나 외부에서 수정됐습니다. 현재 파일을 다시 읽으세요."});
+    await w.write(".mudex/messages.json",JSON.stringify(history));
+  }
+  await touchJob(id);
+}

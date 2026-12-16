@@ -1,3 +1,4 @@
+import { checkPage } from "./preview.js";
 // 웹판 기본 도구: 코덱스처럼 프로젝트 폴더(브라우저 저장소)의 파일을 보고·읽고·쓰고·고친다.
 // PC판의 명령 실행 대신 run_js(브라우저 샌드박스에서 자바스크립트 실행)와 check_page(웹페이지를 열어 오류 확인)를 쓴다.
 // ctx: { ws, emit, ask, approval, session, code, relay, signal, job }
@@ -47,34 +48,6 @@ function runInWorker(code, ws, timeoutMs, signal) {
       } catch (err) { w.postMessage({ id: m.id, error: err.message }); }
     };
   });
-}
-
-// check_page: 웹페이지를 숨은 틀에서 열어 콘솔 오류·제목·글 양을 잰다
-async function checkPage(job, path, seconds = 2.5) {
-  const base = `/f/${encodeURIComponent(job)}/${path.split("/").slice(0, -1).map(encodeURIComponent).join("/")}${path.includes("/") ? "/" : ""}`;
-  const html = await (await fetch(`/f/${encodeURIComponent(job)}/${path.split("/").map(encodeURIComponent).join("/")}`)).text();
-  const probe = `<base href="${base}"><script>(function(){var P=parent;function s(k,m){try{P.postMessage({__mudexCheck:1,k:k,m:String(m).slice(0,400)},"*")}catch(e){}}
-    var oe=console.error;console.error=function(){s("console",[].slice.call(arguments).join(" "));oe.apply(console,arguments)};
-    addEventListener("error",function(e){s("error",(e.message||"리소스를 못 불러옴")+(e.filename?" @ "+e.filename.split("/").pop()+":"+e.lineno:"")+(e.target&&e.target.src?" "+e.target.src.split("/").pop():""))},true);
-    addEventListener("unhandledrejection",function(e){s("promise",e.reason&&e.reason.message||e.reason)});})();<\/script>`;
-  const doc = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => m + probe) : probe + html;
-  const issues = [];
-  const onMsg = (e) => { if (e.data?.__mudexCheck) issues.push(`${e.data.k}: ${e.data.m}`); };
-  window.addEventListener("message", onMsg);
-  const fr = document.createElement("iframe");
-  fr.style.cssText = "position:fixed;left:-10000px;top:0;width:1280px;height:800px;opacity:0;pointer-events:none";
-  fr.setAttribute("sandbox", "allow-scripts allow-same-origin");
-  document.body.append(fr);
-  fr.srcdoc = doc;
-  await new Promise((r) => setTimeout(r, seconds * 1000));
-  let info = {};
-  try {
-    const d = fr.contentDocument;
-    info = { title: d.title, text_chars: (d.body?.innerText ?? "").trim().length, buttons: d.querySelectorAll("button, [role=button], input[type=button]").length, images: d.images.length, broken_images: [...d.images].filter((i) => i.complete && i.naturalWidth === 0).map((i) => i.getAttribute("src")).slice(0, 5) };
-  } catch {}
-  window.removeEventListener("message", onMsg);
-  fr.remove();
-  return { path, ...info, errors: issues.slice(0, 20), ok: issues.length === 0 };
 }
 
 export const CORE_TOOLS = [
@@ -149,9 +122,14 @@ export const CORE_TOOLS = [
   },
   {
     name: "check_page",
-    description: "프로젝트의 웹페이지를 숨은 창에서 실제로 열어 보고 자바스크립트 오류, 못 불러온 그림·파일, 제목, 글 양, 버튼 수를 알려 준다. 웹페이지를 만들거나 고친 뒤 꼭 한 번 확인한다.",
-    parameters: { type: "object", properties: { path: { type: "string", description: "예: index.html" } }, required: ["path"], additionalProperties: false },
-    async run(a, ctx) { return checkPage(ctx.job, a.path); },
+    description: "PC와 모바일에서 초기 실행, 가로 넘침, 보이는 버튼 이름을 확인한다. steps에 순서대로 정확한 버튼 이름과 클릭 후 새로 보일 문구를 넣으면 로컬 전용 화면에서 검사한다. 링크나 양식은 지원하지 않는다.",
+    parameters:{type:"object",properties:{path:{type:"string"},steps:{type:"array",maxItems:6,items:{type:"object",properties:{button:{type:"string"},expect:{type:"string"}},required:["button","expect"],additionalProperties:false}}},required:["path"],additionalProperties:false},
+    async run(a,ctx){
+      const report=await checkPage(ctx.job,a.path,1.6,a.steps);
+      if(ctx.session && a.steps?.length)ctx.session.lastTest=report;
+      await ctx.emit?.({type:"screen_test",report});
+      return report;
+    },
   },
   {
     name: "download_file",
@@ -184,7 +162,7 @@ export const CORE_TOOLS = [
     description: "Sunburst로 그림을 그린다(강사 API 사용, 힉스필드 크레딧 0). 기본은 높은 품질(high), 1536x1024이다. 사용자가 요청한 경우에만 품질을 낮춘다. 영어 프롬프트로 장면·빛·구도를 구체적으로. 결과는 path_prefix_1.png … 로 저장.",
     parameters: { type: "object", properties: { prompt: { type: "string" }, path_prefix: { type: "string", description: "예: images/mudball" }, count: { type: "integer", minimum: 1, maximum: 4 }, size: { type: "string", enum: ["1536x1024", "1024x1024", "1024x1536"] }, quality: { type: "string", enum: ["low", "medium", "high"], description: "기본 high. 사용자가 요청한 경우에만 medium 또는 low를 사용한다." } }, required: ["prompt", "path_prefix"], additionalProperties: false },
     async run(a, ctx) {
-      const model = "gpt-image-2.6-sunburst";
+      const model = ctx.imageModel || "gpt-image-2.6-sunburst";
       const quality = a.quality ?? "high";
       const imageSize = a.size ?? "1536x1024";
       const j = await relayPost(ctx.relay, "/v1/images/generations", ctx.code, { model, prompt: a.prompt, n: a.count ?? 1, size: imageSize, quality }, ctx.signal);

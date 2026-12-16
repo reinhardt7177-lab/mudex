@@ -1,0 +1,186 @@
+name: Mudex isolated build
+on:
+  workflow_dispatch:
+    inputs:
+      endpoint:
+        type: string
+        required: true
+      ticket:
+        type: string
+        required: true
+permissions: {}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Prepare isolated environment
+        id: prepare
+        env:
+          ENDPOINT: ${{ inputs.endpoint }}
+          TICKET: ${{ inputs.ticket }}
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/mudex.py" <<'PY'
+          import base64, hashlib, json, os, pathlib, re, subprocess, tempfile, time, urllib.request, uuid
+          Path = pathlib.Path
+          endpoint, ticket = os.environ["ENDPOINT"], os.environ["TICKET"]
+          assert re.fullmatch(r"https://mudex\.mumuworld\.com/build-agent/[a-f0-9]{64}/[a-f0-9]{48}", endpoint)
+          assert re.fullmatch(r"[a-f0-9]{64}", ticket)
+          print("::add-mask::" + ticket, flush=True)
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args): return None
+          def transfer(body=None):
+              data = json.dumps(body).encode() if body else None
+              req = urllib.request.Request(endpoint, data, {"Authorization":"Bearer "+ticket, "Content-Type":"application/json"})
+              with urllib.request.build_opener(NoRedirect()).open(req, timeout=45) as res:
+                  return json.load(res)
+          image = "node:22-bookworm-slim"
+          def cache_key(source, tool):
+              if not source.get("cacheScope") or source.get("install")!="ci": return ""
+              manifest = {f["path"]:f["data"] for f in source["files"] if f["path"] in ("package-lock.json","package.json")}
+              if len(manifest)!=2: return ""
+              lock = json.loads(base64.b64decode(manifest["package-lock.json"]))
+              packages = lock.get("packages",{})
+              if not packages: return ""
+              for path, info in packages.items():
+                  if path and (not info.get("integrity") or not re.fullmatch(r"https://registry\.npmjs\.org/[\w@./%+-]+",info.get("resolved",""))):
+                      return ""
+              data = ["v3", source["cacheScope"], tool, source["install"], manifest]
+              return "mudex-npm-"+hashlib.sha256(json.dumps(data,sort_keys=True).encode()).hexdigest()
+          def isolated(root, command, timeout, report, install=False, readonly=False, cache=None):
+              name = "mudex-job-" + uuid.uuid4().hex
+              args = ["docker","run","--rm","--name",name,"--user",str(os.getuid())+":"+str(os.getgid()),
+                      "--cap-drop=ALL","--security-opt=no-new-privileges","--pids-limit=300","--memory=4g","--memory-swap=4g","--cpus=2",
+                      "--read-only","--tmpfs","/tmp:rw,exec,nosuid,nodev,size=2g,mode=1777","-e","HOME=/tmp",
+                      "-e","NEXT_TELEMETRY_DISABLED=1","-e","CI=1","-v",str(root)+":/app"+(":ro" if readonly else ""),"-w","/app"]
+              if not install:
+                  args.append("--network=none")
+              if install and cache:
+                  cache.mkdir(exist_ok=True)
+                  args += ["-v",str(cache)+":/npm-cache","-e","npm_config_cache=/npm-cache"]
+              args += [image] + command
+              deadline = time.monotonic()+timeout
+              # Untrusted stdout is never interpreted as runner commands or sent to the vault.
+              process = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+              try:
+                  while True:
+                      left = deadline-time.monotonic()
+                      if left<=0:
+                          raise subprocess.TimeoutExpired(args,timeout)
+                      try:
+                          status = process.wait(timeout=min(10,left))
+                      except subprocess.TimeoutExpired:
+                          if time.monotonic()>=deadline:
+                              raise
+                          if report({"heartbeat":True}).get("stop"):
+                              raise InterruptedError("Stopped by project owner")
+                          continue
+                      if status:
+                          raise subprocess.CalledProcessError(status,args)
+                      break
+              finally:
+                  if process.poll() is None:
+                      process.kill()
+                      process.wait(timeout=10)
+                  if process.returncode:
+                      subprocess.run(["docker","rm","-fv",name],timeout=15,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+          def build(root, files, report, mode=None, cache=None):
+              for f in files:
+                  target = root / f["path"]
+                  if not target.resolve().is_relative_to(root) or any(p.startswith(".") for p in Path(f["path"]).parts):
+                      raise ValueError("Invalid source path")
+                  target.parent.mkdir(exist_ok=True, parents=True)
+                  target.write_bytes(base64.b64decode(f["data"], validate=True))
+              package = json.loads((root/"package.json").read_text())
+              dependencies = {**package.get("dependencies",{}), **package.get("devDependencies",{})}
+              nextjs = "next" in dependencies
+              if nextjs:
+                  if (root/"next.config.ts").exists(): raise ValueError("Use next.config.mjs")
+                  previous = next((root/p for p in ("next.config.mjs","next.config.js") if (root/p).exists()), None)
+                  config = "const original = {};\n"
+                  if previous:
+                      old = "mudex-original"+previous.suffix
+                      previous.rename(root/old)
+                      config = 'import original from "./'+old+'";\n'
+                  config += """export default async (...args)=>{
+                    const c = typeof original==="function" ? await original(...args):original;
+                    return {...c, output:"export", basePath:"/__mudex__", trailingSlash:true,
+                      images:{...c?.images,unoptimized:true}};
+                  }"""
+                  (root/"next.config.mjs").write_text(config)
+              elif "vite" not in dependencies:
+                  raise ValueError("Expected Vite or Next.js")
+              install = mode or ("ci" if (root/"package-lock.json").exists() else "install")
+              if install not in ("ci","install"): raise ValueError("Invalid install method")
+              print("Installing dependencies",flush=True)
+              cmd = ["npm",install,"--ignore-scripts","--no-audit","--no-fund"]
+              if cache: cmd.append("--prefer-offline")
+              isolated(root,cmd,200,report,install=True,cache=cache)
+              tests = "skipped"
+              if package.get("scripts",{}).get("test"):
+                  report({"stage":"test"})
+                  print("Testing a disposable offline copy",flush=True)
+                  isolated(root,["sh","-ec","cp -a /app/. /tmp/check && cd /tmp/check && npm test"],120,report,readonly=True)
+                  tests = "passed"
+              report({"stage":"build","tests":tests})
+              print("Building without network access",flush=True)
+              cmd = ["./node_modules/.bin/next","build","--webpack"] if nextjs else ["./node_modules/.bin/vite","build","--base=/__mudex__/"]
+              isolated(root,cmd,250,report)
+              out = root/("out" if nextjs else "dist")
+              if out.is_symlink() or not out.is_dir(): raise ValueError("Missing output")
+              result = []
+              for file in out.rglob("*"):
+                  if file.is_symlink() or not file.resolve().is_relative_to(out): raise ValueError("Invalid output")
+                  if not file.is_file() or file.suffix.lower() not in {".html",".js",".mjs",".css",".txt",".json",".ico",".png",".jpg",".jpeg",".webp",".gif",".svg",".avif",".woff",".woff2",".ttf",".wav",".mp3",".mp4",".webm",".ogg",".wasm"}: continue
+                  if file.stat().st_size>6000000 or len(result)>=160: raise ValueError("Output limit")
+                  result.append({"path":file.relative_to(out).as_posix(),"data":base64.b64encode(file.read_bytes()).decode()})
+                  if sum(len(f["data"]) for f in result)>8200000: raise ValueError("Output limit")
+              if not any(f["path"]=="index.html" for f in result): raise ValueError("Missing index.html")
+              return result
+          # Start job
+          work = Path(os.environ["RUNNER_TEMP"])
+          data = work/"mudex-source.json"
+          try:
+              if not data.exists():
+                  source = transfer()
+                  subprocess.run(["docker","pull",image],check=True,timeout=120)
+                  # Run the exact image whose content ID keyed the cache, including Node and npm.
+                  source["image"] = subprocess.check_output(["docker","image","inspect",image,"--format","{{.Id}}"],text=True).strip()
+                  key = cache_key(source, source["image"])
+                  data.write_text(json.dumps(source))
+                  with open(os.environ["GITHUB_OUTPUT"],"a") as out:
+                      print("cache="+key,file=out)
+              else:
+                  source = json.loads(data.read_text())
+                  data.unlink()
+                  image = source["image"]
+                  cache = work/"mudex-npm" if os.environ.get("CACHE_KEY") else None
+                  status = ("hit" if os.environ.get("HIT")=="true" else "miss") if cache else "off"
+                  if transfer({"heartbeat":True,"cache":status}).get("stop"): raise InterruptedError()
+                  with tempfile.TemporaryDirectory() as tmp:
+                      files = build(Path(tmp),source["files"],transfer,source.get("install"),cache)
+                  transfer({"files":files})
+          except Exception:
+              transfer({"error":True})
+              raise
+          PY
+          python3 "$RUNNER_TEMP/mudex.py"
+      - name: Reuse npm downloads for this project and lockfile
+        if: steps.prepare.outputs.cache != ''
+        id: npm
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/mudex-npm/_cacache
+          key: ${{ steps.prepare.outputs.cache }}
+      - name: Build static application
+        env:
+          ENDPOINT: ${{ inputs.endpoint }}
+          TICKET: ${{ inputs.ticket }}
+          CACHE_KEY: ${{ steps.prepare.outputs.cache }}
+          HIT: ${{ steps.npm.outputs.cache-hit }}
+        shell: bash
+        run: python3 "$RUNNER_TEMP/mudex.py"
+      - name: Remove temporary input
+        if: always()
+        run: rm -f "$RUNNER_TEMP/mudex-source.json" "$RUNNER_TEMP/mudex.py"

@@ -1,6 +1,4 @@
-// 미리보기 서비스 워커: /f/<프로젝트>/<경로> 를 브라우저 저장소(OPFS)에서 꺼내 준다.
-// 그래서 에이전트가 만든 웹페이지가 상대 경로(그림·css·js)까지 그대로 열린다.
-// /thumb/… 는 사진이면 그 사진을, 영상이면 화면이 만들어 둔 .mudex/thumbs/ 그림을 준다.
+// Resolve each ephemeral media URL through its signed-in page. No shared OPFS fallback.
 const MIME = {
   html: "text/html; charset=utf-8", htm: "text/html; charset=utf-8", js: "text/javascript; charset=utf-8", mjs: "text/javascript; charset=utf-8",
   css: "text/css; charset=utf-8", json: "application/json; charset=utf-8", txt: "text/plain; charset=utf-8", md: "text/plain; charset=utf-8",
@@ -13,56 +11,49 @@ self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener("message", (e) => { if (e.data?.type === "mudex-claim") e.waitUntil(self.clients.claim()); });
 
-async function getFile(parts) {
-  let d = await navigator.storage.getDirectory();
-  for (const p of parts.slice(0, -1)) d = await d.getDirectoryHandle(p);
-  return (await d.getFileHandle(parts.at(-1))).getFile();
+async function askClient(root,job,rel) {
+  const wins=(await self.clients.matchAll({type:"window",includeUncontrolled:true}))
+    .filter(c=>["/","/index.html","/preview.html","/preview"].includes(new URL(c.url).pathname));
+  if(!wins.length)return null;
+  return Promise.any(wins.map(c=>new Promise((resolve,reject)=>{
+    const ch=new MessageChannel();
+    const timer=setTimeout(reject,6000);
+    ch.port1.onmessage=e=>{
+      clearTimeout(timer);
+      ch.port1.close();
+      if(e.data?.blob)resolve(e.data.blob);else reject();
+    };
+    c.postMessage({type:"mudex-media",root,job,path:rel.join("/")},[ch.port2]);
+  }))).catch(()=>null);
 }
 
-// PC 폴더 프로젝트는 서비스 워커가 직접 못 열 수 있어서, 무덱스 화면(창)에게 읽어 달라고 부탁한다
-async function askClient(job, rel) {
-  const wins = (await self.clients.matchAll({ type: "window", includeUncontrolled: true })).filter((c) => !new URL(c.url).pathname.startsWith("/f/"));
-  for (const c of wins) {
-    const got = await new Promise((resolve) => {
-      const ch = new MessageChannel();
-      const t = setTimeout(() => resolve(null), 6000);
-      ch.port1.onmessage = (e) => { clearTimeout(t); resolve(e.data?.blob ?? null); };
-      c.postMessage({ type: "mudex-read", job, path: rel.join("/") }, [ch.port2]);
-    });
-    if (got) return got;
-  }
-  return null;
-}
-
-async function serve(req, parts) {
-  if (parts.some((p) => p === ".." || p === "")) return new Response("bad path", { status: 400 });
-  let file;
-  try { file = await getFile(parts); }
-  catch {
-    file = await askClient(parts[1], parts.slice(2));
-    if (!file) return new Response("없는 파일입니다", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
-  }
+async function serve(req,root,job,parts) {
+  if (parts.some(p=>!p||p===".."||p==="."||p.includes("/")||p.includes("\\")))return new Response(null,{status:400});
+  const file=await askClient(root,job,parts);
+  if(!file)return new Response(null,{status:404});
   const type = mimeOf(parts.at(-1));
   const size = file.size;
+  const isolation = { "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-modals allow-downloads" };
   const range = req.headers.get("range")?.match(/bytes=(\d*)-(\d*)/);
   if (range) {
     const start = range[1] ? Number(range[1]) : 0;
     const end = range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
-    return new Response(file.slice(start, end + 1), { status: 206, headers: { "Content-Type": type, "Content-Range": `bytes ${start}-${end}/${size}`, "Accept-Ranges": "bytes", "Content-Length": String(end - start + 1), "Cache-Control": "no-store" } });
+    return new Response(file.slice(start, end + 1), { status: 206, headers: { ...isolation, "Content-Type": type, "Content-Range": `bytes ${start}-${end}/${size}`, "Accept-Ranges": "bytes", "Content-Length": String(end - start + 1), "Cache-Control": "no-store" } });
   }
-  return new Response(file, { headers: { "Content-Type": type, "Content-Length": String(size), "Accept-Ranges": "bytes", "Cache-Control": "no-store" } });
+  return new Response(file, { headers: { ...isolation, "Content-Type": type, "Content-Length": String(size), "Accept-Ranges": "bytes", "Cache-Control": "no-store" } });
 }
 
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (url.origin !== location.origin) return;
-  const m = url.pathname.match(/^\/(f|thumb)\/([^/]+)\/(.+)$/);
-  if (!m) return;
-  const job = decodeURIComponent(m[2]);
-  const rel = m[3].split("/").map(decodeURIComponent);
-  if (m[1] === "f") return e.respondWith(serve(e.request, ["projects", job, ...rel]));
-  // 썸네일: 사진은 그대로, 영상은 미리 만들어 둔 그림
-  const isImg = /\.(png|jpe?g|webp|gif|svg)$/i.test(rel.at(-1));
-  const key = rel.join("/").replace(/[^\w.-]/g, "_") + ".jpg";
-  e.respondWith(isImg ? serve(e.request, ["projects", job, ...rel]) : serve(e.request, ["projects", job, ".mudex", "thumbs", key]));
+  if(/^\/(f|thumb)\//.test(url.pathname))return e.respondWith(new Response(null,{status:404}));
+  const m=url.pathname.match(/^(\/media\/[0-9a-f-]{36})\/(f|thumb)\/([^/]+)\/(.+)$/);
+  if(!m)return;
+  let job,rel;
+  try{job=decodeURIComponent(m[3]);rel=m[4].split("/").map(decodeURIComponent);}
+  catch{return e.respondWith(new Response(null,{status:400}));}
+  if(m[2]==="thumb"&&!/\.(png|jpe?g|webp|gif|svg)$/i.test(rel.at(-1)))
+    rel=[".mudex","thumbs",rel.join("/").replace(/[^\w.-]/g,"_")+".jpg"];
+  else if(rel[0]===".mudex")return e.respondWith(new Response(null,{status:404}));
+  e.respondWith(serve(e.request,m[1],job,rel));
 });

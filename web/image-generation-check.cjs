@@ -17,6 +17,8 @@ async function main() {
   const browser = await chromium.launch({ executablePath: process.argv[3] });
   try {
     const page = await browser.newPage();
+    await page.addInitScript(()=>localStorage.setItem("mudex.settings",JSON.stringify({code:"test"})));
+    await page.route("https://**/*",route=>route.abort());
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     const result = await page.evaluate(async () => {
       const { CORE_TOOLS } = await import("/tools.js");

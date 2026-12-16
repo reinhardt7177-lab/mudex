@@ -1,0 +1,64 @@
+name: Mudex checks
+on:
+  push:
+    branches: ['codex/**', main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  studio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Cloud jobs and GitHub integration
+        run: |
+          node -e 'const src=require("node:fs").readFileSync(process.argv[1],"utf8"); process.stdout.write(require("node:module").stripTypeScriptTypes(src))' relay/supabase/functions/mudex-relay/index.ts > "$RUNNER_TEMP/relay.mjs"
+          node --check "$RUNNER_TEMP/relay.mjs"
+          node web/space-check.mjs
+          node web/server-check.mjs
+          node web/personal-check.mjs
+          node web/cloud-check.mjs
+          node web/versions-check.mjs
+          node web/github-check.mjs
+          for file in web/src/*.js web/public/*.js; do node --check "$file"; done
+      - name: Browser test dependencies
+        run: |
+          npm install --prefix "$RUNNER_TEMP/test" --no-audit --no-fund --ignore-scripts playwright@1.56.1
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-cjk
+      - name: Desktop, mobile, media and cost regressions
+        run: |
+          pw="$RUNNER_TEMP/test/node_modules/playwright"
+          chrome="$(command -v google-chrome)"
+          ffmpeg -loglevel error -f lavfi -i color=c=blue:s=160x90:d=1 "$RUNNER_TEMP/sample.mp4"
+          node web/studio-check.cjs "$pw" "$chrome" "$RUNNER_TEMP/sample.mp4"
+          node web/space-ui-check.cjs "$pw" "$chrome"
+          node web/phase2-check.cjs "$pw" "$chrome"
+          node web/image-generation-check.cjs "$pw" "$chrome"
+          node web/image-download-check.cjs "$pw" "$chrome"
+          node web/video-download-check.cjs "$pw" "$chrome" "$RUNNER_TEMP/sample.mp4"
+          node web/session-check.cjs "$pw" "$chrome"
+          node web/teacher-currency-check.cjs "$pw" "$chrome"
+  static-build:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Isolated React and Next.js install, test, build, private preview and cleanup
+        run: |
+          npm install --prefix "$RUNNER_TEMP/test" --no-audit --no-fund --ignore-scripts playwright@1.56.1
+          python3 web/server-run-check.py
+          python3 web/build-check.py
