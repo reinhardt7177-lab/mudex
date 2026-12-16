@@ -26,6 +26,11 @@ async function main() {
     await page.route("**/*", (route) => {
       const request = route.request();
       const url = new URL(request.url());
+      if (url.pathname.endsWith("/mudex-relay/status")) {
+        const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "GET, POST, OPTIONS" };
+        if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+        return route.fulfill({ headers, json: { remaining_usd: 50, budget_usd: 50, cohort: null } });
+      }
       // 다운로드가 가상 파일 URL의 네트워크 응답에 의존하면 실패하게 한다.
       if (url.origin !== origin || /^\/(f|thumb)\//.test(url.pathname)) return route.abort();
       const headers = { ...request.headers() };
@@ -45,9 +50,8 @@ async function main() {
       await project.write(".mudex/events.jsonl", events.map((event) => JSON.stringify(event)).join("\n"));
       localStorage.setItem("mudex.job", project.id);
     }, video.toString("base64"));
-    await page.goto(origin + "/?entry=1");
-    await page.locator("#entry").waitFor();
-    await page.locator("#entry").evaluate((el) => el.remove());
+    await page.goto(origin + "/?code=MDX-DEMO");
+    await page.locator("#logout").waitFor();
     const button = page.locator(".tool").getByRole("button", { name: "영상 다운로드", exact: true });
     await button.waitFor({ timeout: 12000 });
     await button.click();

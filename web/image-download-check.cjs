@@ -27,6 +27,11 @@ async function main() {
     await page.route("**/*", (route) => {
       const request = route.request();
       const url = new URL(request.url());
+      if (url.pathname.endsWith("/mudex-relay/status")) {
+        const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "GET, POST, OPTIONS" };
+        if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+        return route.fulfill({ headers, json: { remaining_usd: 50, budget_usd: 50, cohort: null } });
+      }
       if (url.origin !== origin || /^\/(f|thumb)\//.test(url.pathname)) return route.abort();
       const headers = { ...request.headers() };
       if (version) headers["Cloudflare-Workers-Version-Overrides"] = `mudex-web="${version}"`;
@@ -46,9 +51,8 @@ async function main() {
       await project.write(".mudex/events.jsonl", events.map((event) => JSON.stringify(event)).join("\n"));
       localStorage.setItem("mudex.job", "다운로드 확인");
     }, png.toString("base64"));
-    await page.goto(origin + "/?j=");
-    await page.locator("#entry").waitFor();
-    await page.locator("#entry").evaluate((el) => el.remove());
+    await page.goto(origin + "/?code=MDX-DEMO");
+    await page.locator("#logout").waitFor();
     const buttons = page.locator(".tool").getByRole("button", { name: /이미지 다운로드/ });
     await buttons.first().waitFor({ timeout: 3000 }).catch(() => {});
     assert.equal(await buttons.count(), 2, "Each saved image should have a download button");
