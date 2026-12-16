@@ -22,7 +22,8 @@ jobs:
           node-version: 24
       - name: Cloud jobs and GitHub integration
         run: |
-          node --experimental-strip-types --check relay/supabase/functions/mudex-relay/index.ts
+          node -e 'const src=require("node:fs").readFileSync(process.argv[1],"utf8"); process.stdout.write(require("node:module").stripTypeScriptTypes(src))' relay/supabase/functions/mudex-relay/index.ts > "$RUNNER_TEMP/relay.mjs"
+          node --check "$RUNNER_TEMP/relay.mjs"
           node web/space-check.mjs
           node web/server-check.mjs
           node web/personal-check.mjs
